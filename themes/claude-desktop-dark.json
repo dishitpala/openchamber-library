@@ -1,48 +1,48 @@
 {
   "metadata": { "id": "claude-desktop-dark", "name": "Claude Desktop Dark", "variant": "dark" },
   "colors": {
-    "primary": { "base": "#d97757", "foreground": "#ffffff", "hover": "#e0896c", "active": "#c6613f" },
+    "primary": { "base": "#d97757", "foreground": "#ffffff", "hover": "#e08a6d", "active": "#c6613f" },
     "surface": {
-      "background": "#1a1a1a",
-      "foreground": "#ececec",
-      "muted": "#262626",
-      "mutedForeground": "#a3a3a3",
-      "elevated": "#2f2f2f",
-      "edge": "#333333"
+      "background": "#1f1f1e",
+      "foreground": "#f5f4ef",
+      "muted": "#262624",
+      "mutedForeground": "#97958c",
+      "elevated": "#2c2c2a",
+      "edge": "#3a3936"
     },
     "interactive": {
-      "border": "#2a2a2a",
-      "selection": "#3a3a3a",
-      "selectionForeground": "#f5f5f5",
-      "hover": "#303030",
-      "focusRing": "#4a4a4a"
+      "border": "#363532",
+      "selection": "#3d3c39",
+      "selectionForeground": "#f8f8f6",
+      "hover": "#2c2c2a",
+      "focusRing": "#5a5852"
     },
-    "chat": { "userMessageBackground": "#262626" },
+    "chat": { "userMessageBackground": "#141413" },
     "markdown": {
-      "link": "#6aa6e8",
-      "inlineCode": "#e6e6e6",
-      "inlineCodeBackground": "#2b2b2b",
-      "blockquote": "#a3a3a3"
+      "link": "#7aa7e8",
+      "inlineCode": "#e6e4dc",
+      "inlineCodeBackground": "#2c2c2a",
+      "blockquote": "#c3c2b7"
     },
-    "status": { "error": "#e5604f", "warning": "#d4a03a", "success": "#7fb069", "info": "#3b7ed5" },
+    "status": { "error": "#e5604f", "warning": "#d4a03a", "success": "#7fb069", "info": "#3886e5" },
     "syntax": {
       "base": {
-        "comment": "#7a7a7a", "keyword": "#d97757", "string": "#a8c98a", "number": "#d4a03a",
-        "function": "#6aa6e8", "variable": "#e6e6e6", "type": "#c99be0", "operator": "#b0b0b0"
+        "comment": "#7d7b74", "keyword": "#d97757", "string": "#a8c98a", "number": "#d4a03a",
+        "function": "#7aa7e8", "variable": "#e6e4dc", "type": "#c99be0", "operator": "#b0aea6"
       }
     }
   },
   "corners": 1.2,
   "parts": {
-    "header": { "background": "#1a1a1a" },
-    "sidebar": { "background": "#262626", "edge": { "color": "#2a2a2a", "width": 1 } },
-    "chat": { "background": "#1a1a1a" },
-    "contextPanel": { "background": "#1a1a1a" },
-    "userMessage": { "background": "#262626", "foreground": "#ececec", "corners": "round" },
+    "header": { "background": "#1f1f1e" },
+    "sidebar": { "background": "#171716", "edge": { "color": "#2c2b29", "width": 1 } },
+    "chat": { "background": "#1f1f1e" },
+    "contextPanel": { "background": "#1f1f1e" },
+    "userMessage": { "background": "#141413", "foreground": "#f5f4ef", "corners": "round" },
     "composer": {
-      "background": "#2f2f2f",
-      "focusBorderColor": "#444444"
+      "background": "#2c2c2a",
+      "focusBorderColor": "#4a4945"
     },
-    "sessionRow": { "selectedBackground": "#3a3a3a", "selectedForeground": "#ffffff" }
+    "sessionRow": { "selectedBackground": "#2c2c2a", "selectedForeground": "#ffffff" }
   }
 }

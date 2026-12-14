@@ -3,14 +3,32 @@
 A full-screen **Artifacts** page for OpenChamber backed by your own Artifact Server.
 Enter its URL (for example `https://artifacts.example.com`) and an API key on first run.
 
-- Browse and search artifacts, preview any version
-- **Edit locally**: download a version into a working copy, edit files in a built-in
-  code editor, then **Publish new version** (optimistic: refuses if someone published meanwhile)
-- **Agent chat per artifact**: an OpenChamber session that edits the working copy; the
-  page shows its status and last reply and refreshes the preview when it finishes
-- Comments: read, reply, resolve, and "Ask agent to address open comments"
-- Versions: preview, make current, or start editing from any version
-- Live preview of the working copy in the browser panel (served on loopback by the service)
+It follows the Library, Docs and Design parts of the Claude app:
+
+- **Library**: everything grouped by day (Pinned, Today, Yesterday, …), filters for Type,
+  Sharing, Project and Status (Active / Editing / Has comments / Archived), search (`/`), a
+  **New** menu with templates (Doc, Slides, Design, Data, Sheet, Whiteboard), a ··· menu per
+  item (Open, Pin, Rename, Share, Copy link, Download .zip, Archive, Delete), and Select mode
+  for bulk Pin / Archive / Delete. Pin, Archive and Rename are kept by this extension (the
+  Artifact Server has no rename); Delete removes the artifact from the server.
+- **Docs** (artifacts tagged `doc`): edit the page directly. Doc tabs, Normal / Wide width,
+  a floating toolbar on selection (text style, lists, bold, italic, link, Comment, Edit with
+  Claude), Markdown shortcuts, autosave to the working copy. Comments anchor to the selected
+  text, are highlighted in the doc, and "Send to Claude" (on by default, or @Claude) has the
+  agent make the edit. Format: `<main data-oc-doc>` with one `<section data-tab="…">` per tab.
+- **Designs** (artifacts tagged `design`): artboards on a zoomable canvas (wheel / ⌘-wheel,
+  Space or H to pan, 0 to fit, ⇧G guides). Select an element to edit text, type, colour (with
+  a contrast rating), fill and layout; double-click text to edit in place; Layers; **Tweaks**
+  turns the design's `:root` CSS custom properties into sliders and colour pickers. Comments
+  pin to elements. Edits autosave. Format: `<main data-oc-canvas>` with
+  `<section data-artboard="…">` per artboard.
+- **Share**: who has access (only people invited / members of your server / anyone with the
+  link) and copy link. **Export**: Docs to Markdown, Word (.doc), PDF (print), HTML, plain
+  text, or copy as Markdown; other artifacts to standalone HTML, PDF or .zip. Files go to
+  `~/Downloads`.
+- Every artifact also has Preview, Code (built-in editor), Comments, Versions (preview, make
+  current, edit from here), **Publish new version**, and an agent chat that edits the working
+  copy.
 
 ## Build
 

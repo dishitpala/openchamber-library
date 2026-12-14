@@ -9,6 +9,7 @@ import { dirname, join, relative, resolve, sep, posix, extname } from 'node:path
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { createServiceHost } from '@openchamber/sdk';
+import { templateFor, kindRules } from './templates';
 
 const PORT = Number(process.env.OPENCHAMBER_SERVICE_PORT);
 const TOKEN = process.env.OPENCHAMBER_SERVICE_TOKEN ?? '';
@@ -31,7 +32,8 @@ type WorkCopy = {
   projectId: string;
   baseFiles: Record<string, string>; // path -> sha256 at checkout / last publish
 };
-type State = { works: Record<string, WorkCopy>; chats: Record<string, string> };
+type Meta = { pinned?: boolean; archived?: boolean; name?: string; openedAt?: number };
+type State = { works: Record<string, WorkCopy>; chats: Record<string, string>; meta?: Record<string, Meta> };
 
 const defaultConfig = (): Config => ({
   serverUrl: '',
@@ -61,7 +63,9 @@ let state: State = { works: {}, chats: {} };
 const loadAll = async () => {
   config = await readJson(CONFIG_FILE, defaultConfig());
   state = await readJson(STATE_FILE, { works: {}, chats: {} } as State);
+  state.meta ??= {};
 };
+const metaOf = (id: string): Meta => (state.meta ??= {})[id] ?? {};
 const saveState = () => writeJson(STATE_FILE, state);
 const saveConfig = () => writeJson(CONFIG_FILE, config, true);
 
@@ -360,7 +364,7 @@ async function publish(artifactId: string) {
 async function createArtifact(name: string, tags: string[]) {
   const dir = join(expandHome(config.workspaceDir), `${slugify(name)}-new-${randomBytes(3).toString('hex')}`);
   await mkdir(dir, { recursive: true });
-  const html = `<!doctype html>\n<html lang="en">\n<head>\n  <meta charset="utf-8">\n  <meta name="viewport" content="width=device-width, initial-scale=1">\n  <title>${name.replace(/</g, '&lt;')}</title>\n  <style>\n    body { font-family: system-ui, sans-serif; margin: 3rem auto; max-width: 42rem; padding: 0 1rem; line-height: 1.5; }\n  </style>\n</head>\n<body>\n  <h1>${name.replace(/</g, '&lt;')}</h1>\n  <p>Start editing this artifact, or ask the agent to build it.</p>\n</body>\n</html>\n`;
+  const html = templateFor(name, tags);
   await writeFile(join(dir, 'index.html'), html);
   const { committed, files } = await uploadDirectory(dir, 'index.html', 'static', null, {
     kind: 'new_artifact',
@@ -384,7 +388,7 @@ async function createArtifact(name: string, tags: string[]) {
 
 // ---------------------------------------------------------------- chat sessions
 
-function chatContext(artifactId: string, work: WorkCopy, reviewUrl: string | undefined) {
+function chatContext(artifactId: string, work: WorkCopy, reviewUrl: string | undefined, tags: string[] = []) {
   return [
     `You are helping edit the artifact "${work.name}" (Artifact Server id ${artifactId}).`,
     `Its files are a local working copy in: ${work.dir}`,
@@ -395,6 +399,7 @@ function chatContext(artifactId: string, work: WorkCopy, reviewUrl: string | und
     '- Make changes by editing files in that folder directly. Keep the artifact self-contained (relative paths for its own files).',
     '- Do not publish or upload it yourself; the user reviews the live preview and publishes from the Artifacts page in OpenChamber.',
     '- When you finish a change, reply with a short summary of what changed.',
+    ...kindRules(tags),
   ]
     .filter((l) => l !== null)
     .join('\n');
@@ -413,13 +418,15 @@ async function sendChat(artifactId: string, text: string, projectId?: string) {
     }
   }
   let reviewUrl: string | undefined;
+  let tags: string[] = [];
   try {
     const details = await api('GET', `/api/v1/artifacts/${enc(artifactId)}`);
     reviewUrl = details.current?.links?.review;
+    tags = details.artifact?.tags ?? [];
   } catch {
     /* optional */
   }
-  const prompt = `${chatContext(artifactId, work, reviewUrl)}\n\nRequest:\n${text}`;
+  const prompt = `${chatContext(artifactId, work, reviewUrl, tags)}\n\nRequest:\n${text}`;
   const pid = projectId || config.projectId || undefined;
   const started = await host.sessions.start({
     prompt,
@@ -462,7 +469,11 @@ const previewServer = createServer(async (req, res) => {
       info = await stat(full).catch(() => null);
     }
     if (!info && work.routingMode === 'spa') full = safeJoin(work.dir, work.entryPath);
-    const bytes = await readFile(full);
+    let bytes: Buffer = await readFile(full);
+    if (url.searchParams.has('print') && /\.html?$/i.test(full)) {
+      // Export as PDF: open the browser's print dialog once the page has loaded.
+      bytes = Buffer.from(bytes.toString('utf8').replace(/<\/body>/i, '<script>addEventListener("load",()=>setTimeout(()=>print(),300))</script></body>'));
+    }
     res.writeHead(200, { 'content-type': mediaTypeOf(full), 'cache-control': 'no-store' }).end(bytes);
   } catch {
     res.writeHead(404).end('Not found');
@@ -472,6 +483,22 @@ previewServer.listen(0, '127.0.0.1', () => {
   const address = previewServer.address();
   if (address && typeof address === 'object') previewPort = address.port;
 });
+
+// ---------------------------------------------------------------- exports
+
+async function saveDownload(name: string, bytes: Uint8Array) {
+  const dir = join(homedir(), 'Downloads');
+  await mkdir(dir, { recursive: true });
+  const clean = name.replace(/[\/\\:*?"<>|\u0000-\u001f]+/g, '-').replace(/^\.+/, '').slice(0, 120) || 'export';
+  const dot = clean.lastIndexOf('.');
+  const [stem, ext] = dot > 0 ? [clean.slice(0, dot), clean.slice(dot)] : [clean, ''];
+  for (let i = 0; ; i++) {
+    const full = join(dir, i ? `${stem} (${i})${ext}` : clean);
+    if (await stat(full).catch(() => null)) continue;
+    await writeFile(full, bytes);
+    return full;
+  }
+}
 
 // ---------------------------------------------------------------- HTTP plumbing
 
@@ -549,6 +576,7 @@ async function route(ctx: Ctx): Promise<unknown> {
     for (const item of page.artifacts ?? []) {
       item.local = Boolean(state.works[item.artifact.id]);
       item.dirty = item.local ? Boolean((await workStatus(item.artifact.id).catch(() => null))?.dirty) : false;
+      item.meta = metaOf(item.artifact.id);
     }
     return page;
   }
@@ -561,12 +589,17 @@ async function route(ctx: Ctx): Promise<unknown> {
     return createArtifact(body.name.trim(), Array.isArray(body.tags) ? body.tags : []);
   }
 
+  // Save an export (made by the page) into the Downloads folder.
+  if (a === 'downloads' && !id && method === 'PUT') {
+    return { path: await saveDownload(query.get('name') ?? 'export', new Uint8Array(await ctx.body())) };
+  }
+
   if (a !== 'artifacts' || !id) throw new HttpError(404, 'Unknown route', 'NOT_FOUND');
   const artifactId = id;
 
   if (!b && method === 'GET') {
     const details = await api('GET', `/api/v1/artifacts/${enc(artifactId)}`);
-    return { ...details, work: await workStatus(artifactId), sessionId: state.chats[artifactId] ?? null };
+    return { ...details, work: await workStatus(artifactId), sessionId: state.chats[artifactId] ?? null, meta: metaOf(artifactId) };
   }
   if (b === 'versions' && !c && method === 'GET') return api('GET', `/api/v1/artifacts/${enc(artifactId)}/versions`);
   if (b === 'versions' && c && !d && method === 'GET') {
@@ -574,6 +607,45 @@ async function route(ctx: Ctx): Promise<unknown> {
   }
   if (b === 'versions' && c && d === 'file' && method === 'GET') {
     return fetchVersionFile(artifactId, c, query.get('path') ?? '');
+  }
+  if (!b && method === 'DELETE') {
+    const details = await api('GET', `/api/v1/artifacts/${enc(artifactId)}`);
+    const out = await api('DELETE', `/api/v1/artifacts/${enc(artifactId)}`, {
+      json: { expectedCurrentVersionId: details.artifact.currentVersionId },
+      headers: { 'idempotency-key': `oc-artifacts-${randomUUID()}` },
+    });
+    // The working copy folder stays on disk; the Library just forgets it.
+    delete state.works[artifactId];
+    delete state.chats[artifactId];
+    delete state.meta?.[artifactId];
+    await saveState();
+    return out;
+  }
+  if (b === 'access' && method === 'PATCH') {
+    const body = await ctx.json();
+    const details = await api('GET', `/api/v1/artifacts/${enc(artifactId)}`);
+    return api('PATCH', `/api/v1/artifacts/${enc(artifactId)}/access`, {
+      json: { accessSetting: body.accessSetting, expectedCurrentVersionId: details.artifact.currentVersionId },
+      headers: { 'idempotency-key': `oc-artifacts-${randomUUID()}` },
+    });
+  }
+  if (b === 'meta' && method === 'PATCH') {
+    const body = await ctx.json();
+    const next: Meta = { ...metaOf(artifactId) };
+    for (const key of ['pinned', 'archived'] as const) if (typeof body[key] === 'boolean') next[key] = body[key];
+    if (typeof body.name === 'string') next.name = body.name.trim().slice(0, 200) || undefined;
+    if (body.opened) next.openedAt = Date.now();
+    (state.meta ??= {})[artifactId] = next;
+    await saveState();
+    return next;
+  }
+  if (b === 'export' && method === 'POST') {
+    // A .zip of a version, straight from the Artifact Server.
+    const details = await api('GET', `/api/v1/artifacts/${enc(artifactId)}`);
+    const versionId = query.get('versionId') || details.artifact.currentVersionId;
+    const res = (await api('GET', `/api/v1/artifacts/${enc(artifactId)}/versions/${enc(versionId)}/archive`, { raw: true, headers: { accept: '*/*' } })) as Response;
+    const name = metaOf(artifactId).name || details.artifact.name;
+    return { path: await saveDownload(`${slugify(name)}.zip`, new Uint8Array(await res.arrayBuffer())) };
   }
   if (b === 'restore' && method === 'POST') {
     const body = await ctx.json();
@@ -642,7 +714,7 @@ async function route(ctx: Ctx): Promise<unknown> {
     }
     if (c === 'preview-url' && method === 'GET') {
       workOf(artifactId);
-      return { url: `http://127.0.0.1:${previewPort}/${previewToken}/${enc(artifactId)}/` };
+      return { url: `http://127.0.0.1:${previewPort}/${previewToken}/${enc(artifactId)}/${query.has('print') ? '?print=1' : ''}` };
     }
   }
   if (b === 'publish' && method === 'POST') return publish(artifactId);

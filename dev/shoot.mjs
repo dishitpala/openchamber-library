@@ -32,8 +32,34 @@ await build({
 const scenarios = {
   'dark-home': { q: 'mode=dark', w: 1440, h: 900, home: true },
   'light-home': { q: 'mode=light', w: 1440, h: 900, home: true },
-  'dark-home-list': { q: 'mode=dark', w: 1440, h: 900, home: true, act: async (page) => { await page.click('button[title="Show as list"]'); } },
-  'dark-folder': { q: 'mode=dark', w: 1440, h: 900, home: true, act: async (page) => { await page.click('.card-item.folder'); await new Promise((r) => setTimeout(r, 900)); } },
+  'dark-home-type': { q: 'mode=dark', w: 1440, h: 900, home: true, act: async (page) => { await page.click('.fchip'); } },
+  'dark-home-item': { q: 'mode=dark', w: 1440, h: 900, home: true, act: async (page) => { await page.hover('.lib-row[data-id="art_8"]'); await page.click('.lib-row[data-id="art_8"] .row-more'); } },
+  'dark-home-select': { q: 'mode=dark', w: 1440, h: 900, home: true, act: async (page) => { await page.click('.lib-filters .icon-btn'); await page.evaluate(() => [...document.querySelectorAll('.menu-item')].find((b) => b.textContent.includes('Select'))?.click()); await page.click('.lib-row[data-id="art_8"]'); await page.click('.lib-row[data-id="art_2"]'); } },
+  'dark-doc': { q: 'mode=dark', w: 1440, h: 900, id: 'art_8' },
+  'light-doc': { q: 'mode=light', w: 1440, h: 900, id: 'art_8' },
+  'dark-doc-format': { q: 'mode=dark', w: 1440, h: 900, id: 'art_8', act: async (page) => {
+    await page.evaluate(() => { const p = document.querySelector('.doc-page p'); const t = p.firstChild; const r = document.createRange(); r.setStart(t, 0); r.setEnd(t, 33); getSelection().removeAllRanges(); getSelection().addRange(r); });
+  } },
+  'dark-doc-comment': { q: 'mode=dark', w: 1440, h: 900, id: 'art_8', act: async (page) => {
+    await page.evaluate(() => { const p = document.querySelectorAll('.doc-page p')[1]; const t = p.firstChild; const r = document.createRange(); r.setStart(t, 0); r.setEnd(t, 44); getSelection().removeAllRanges(); getSelection().addRange(r); });
+    await new Promise((r) => setTimeout(r, 200));
+    await page.evaluate(() => [...document.querySelectorAll('.fmt-btn')].find((b) => b.textContent.includes('Comment'))?.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })));
+    await new Promise((r) => setTimeout(r, 200));
+    await page.keyboard.type('Name the two features we are cutting, so nobody asks again.');
+  } },
+  'dark-design': { q: 'mode=dark', w: 1440, h: 900, id: 'art_2' },
+  'dark-design-select': { q: 'mode=dark', w: 1440, h: 900, id: 'art_2', act: async (page) => {
+    await new Promise((r) => setTimeout(r, 600));
+    const frame = page.frames().find((f) => f.url().startsWith('blob:'));
+    await frame.evaluate(() => document.querySelector('section[data-artboard] h1').click());
+  } },
+  'dark-design-tweaks': { q: 'mode=dark', w: 1440, h: 900, id: 'art_2', act: async (page) => {
+    await new Promise((r) => setTimeout(r, 600));
+    await page.evaluate(() => [...document.querySelectorAll('.cv-panel-head button')].find((b) => b.textContent === 'Tweaks')?.click());
+    await new Promise((r) => setTimeout(r, 300));
+  } },
+  'dark-share': { q: 'mode=dark', w: 1440, h: 900, act: async (page) => { await page.evaluate(() => [...document.querySelectorAll('.hdr .btn')].find((b) => b.textContent.includes('Share'))?.click()); } },
+  'dark-export': { q: 'mode=dark', w: 1440, h: 900, id: 'art_8', act: async (page) => { await page.click('button[title="Export"]'); } },
   'dark-home-narrow': { q: 'mode=dark', w: 800, h: 900, home: true },
   'dark-preview': { q: 'mode=dark', w: 1440, h: 900 },
   'light-preview': { q: 'mode=light', w: 1440, h: 900 },
@@ -45,7 +71,7 @@ const scenarios = {
   'dark-setup': { q: 'mode=dark&unconfigured', w: 1280, h: 800 },
   'dark-pick': { q: 'mode=dark', w: 1440, h: 900, pick: true },
   'dark-menu': { q: 'mode=dark', w: 1440, h: 900, act: async (page) => { await page.click('button[title="More actions"]'); } },
-  'dark-dialog': { q: 'mode=dark', w: 1440, h: 900, home: true, act: async (page) => { await page.click('.make-tile:nth-child(2)'); await page.keyboard.type('Q2 roadmap'); } },
+  'dark-dialog': { q: 'mode=dark', w: 1440, h: 900, home: true, act: async (page) => { await page.click('.new-btn'); } },
   'dark-drawer': { q: 'mode=dark', w: 980, h: 760, act: async (page) => { await page.click('#agent-toggle'); } },
   'dark-sent': { q: 'mode=dark', w: 1440, h: 900, pick: true, act: async (page) => {
     await page.evaluate(() => [...document.querySelectorAll('.pick-composer button')].find((b) => b.textContent.includes('Send'))?.click());
@@ -77,7 +103,8 @@ for (const [name, s] of Object.entries(scenarios)) {
   await page.setViewport({ width: s.w, height: s.h, deviceScaleFactor: 1 });
   await page.goto(`${base}/index.html?${s.q}`);
   await new Promise((r) => setTimeout(r, 1200));
-  if (!s.home && await page.$('.card-item[data-id="art_1"]')) { await page.click('.card-item[data-id="art_1"]'); await new Promise((r) => setTimeout(r, 900)); }
+  const target = s.id ?? 'art_1';
+  if (!s.home && await page.$(`.lib-row[data-id="${target}"]`)) { await page.click(`.lib-row[data-id="${target}"]`); await new Promise((r) => setTimeout(r, 1300)); }
   if (s.tab) {
     await page.evaluate((t) => [...document.querySelectorAll('[role=tab], .tab')].find((b) => b.textContent.trim().startsWith(t))?.click(), s.tab);
     await new Promise((r) => setTimeout(r, 700));

@@ -203,6 +203,138 @@ var QUOTA_PROVIDER_IDLE_MS = 10 * 6e4;
 var SURFACE_CONTROLLERS = ["none", "agent", "user"];
 var CONTROLLERS = new Set(SURFACE_CONTROLLERS);
 
+// src/service/templates.ts
+var esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+var DOC_STYLE = `
+    :root { --doc-width: 44rem; }
+    html { background: #fbfaf7; }
+    body { margin: 0; color: #1f1e1c; font: 17px/1.65 "Tiempos Text", "Source Serif 4", Charter, Georgia, serif; }
+    main[data-oc-doc] { max-width: var(--doc-width); margin: 0 auto; padding: 4rem 1.5rem 6rem; }
+    main[data-oc-doc][data-width="wide"] { --doc-width: 60rem; }
+    section[data-tab] + section[data-tab] { margin-top: 4rem; padding-top: 3rem; border-top: 1px solid #e5e2da; }
+    h1, h2, h3 { font-family: "Styrene A", Inter, system-ui, sans-serif; line-height: 1.25; letter-spacing: -.01em; }
+    h1 { font-size: 2.1rem; font-weight: 600; margin: 0 0 1rem; }
+    h2 { font-size: 1.4rem; font-weight: 600; margin: 2.2rem 0 .6rem; }
+    h3 { font-size: 1.1rem; font-weight: 600; margin: 1.8rem 0 .4rem; }
+    p, ul, ol, blockquote, table { margin: 0 0 1rem; }
+    a { color: #b0532f; }
+    blockquote { border-left: 3px solid #d97757; padding-left: 1rem; color: #57534c; }
+    table { border-collapse: collapse; width: 100%; font-size: .92em; }
+    th, td { border: 1px solid #e5e2da; padding: .45rem .6rem; text-align: left; }
+    th { background: #f3f1ec; font-family: Inter, system-ui, sans-serif; font-weight: 600; }
+    code { font: .88em ui-monospace, Menlo, monospace; background: #f1efe9; padding: .1em .3em; border-radius: 4px; }
+    hr { border: 0; border-top: 1px solid #e5e2da; margin: 2rem 0; }
+    @media print { html { background: #fff; } main[data-oc-doc] { padding: 0; } section[data-tab] + section[data-tab] { break-before: page; border: 0; } }`;
+function docTemplate(name) {
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>${esc(name)}</title>
+  <style>${DOC_STYLE}
+  </style>
+</head>
+<body>
+  <main data-oc-doc>
+    <section data-tab="Overview">
+      <h1>${esc(name)}</h1>
+      <p>Start writing here, or ask Claude to draft it.</p>
+    </section>
+  </main>
+</body>
+</html>
+`;
+}
+function designTemplate(name) {
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>${esc(name)}</title>
+  <style>
+    :root {
+      --accent: #d97757;
+      --ink: #1f1e1c;
+      --paper: #ffffff;
+      --radius: 14px;
+      --space: 24px;
+      --title-size: 34px;
+    }
+    body { margin: 0; font-family: Inter, system-ui, sans-serif; color: var(--ink); }
+    main[data-oc-canvas] { display: flex; gap: 64px; align-items: flex-start; padding: 64px; background: #f0eee9; min-height: 100vh; box-sizing: border-box; }
+    section[data-artboard] { flex: none; background: var(--paper); box-shadow: 0 1px 3px rgb(0 0 0 / .08); overflow: hidden; }
+    .screen { padding: var(--space); display: flex; flex-direction: column; gap: calc(var(--space) * .66); }
+    .screen h1 { font-size: var(--title-size); line-height: 1.1; margin: 48px 0 0; letter-spacing: -.02em; }
+    .screen p { margin: 0; color: #6b675f; line-height: 1.5; }
+    .button { align-self: flex-start; background: var(--accent); color: #fff; border: 0; border-radius: calc(var(--radius) * .7); padding: 12px 20px; font: 600 15px Inter, system-ui, sans-serif; }
+    .card { border-radius: var(--radius); background: #f6f4ef; padding: calc(var(--space) * .75); }
+  </style>
+</head>
+<body>
+  <main data-oc-canvas>
+    <section data-artboard="Mobile" style="width: 390px; height: 844px;">
+      <div class="screen">
+        <h1>${esc(name)}</h1>
+        <p>A starting artboard. Ask Claude to design it, or select an element to edit it.</p>
+        <div class="card">Card</div>
+        <button class="button">Get started</button>
+      </div>
+    </section>
+    <section data-artboard="Desktop" style="width: 1280px; height: 800px;">
+      <div class="screen" style="padding: 64px;">
+        <h1>${esc(name)}</h1>
+        <p>The same design on a large screen.</p>
+        <button class="button">Get started</button>
+      </div>
+    </section>
+  </main>
+</body>
+</html>
+`;
+}
+function blankTemplate(name) {
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>${esc(name)}</title>
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 3rem auto; max-width: 42rem; padding: 0 1rem; line-height: 1.5; }
+  </style>
+</head>
+<body>
+  <h1>${esc(name)}</h1>
+  <p>Start editing this artifact, or ask the agent to build it.</p>
+</body>
+</html>
+`;
+}
+function templateFor(name, tags) {
+  if (tags.includes("doc")) return docTemplate(name);
+  if (tags.includes("design")) return designTemplate(name);
+  return blankTemplate(name);
+}
+function kindRules(tags) {
+  if (tags.includes("doc")) {
+    return [
+      '- This is a Doc. Keep the content inside <main data-oc-doc>, one <section data-tab="Tab name"> per doc tab.',
+      "- Use plain semantic HTML only inside sections (h1-h3, p, ul/ol, blockquote, table, a, strong, em, code, hr, img). No scripts; no classes or inline styles inside sections.",
+      "- Keep the <style> in <head> as it is unless asked to change the look."
+    ];
+  }
+  if (tags.includes("design")) {
+    return [
+      '- This is a Design. Keep each screen as <section data-artboard="Name" style="width:\u2026px;height:\u2026px"> inside <main data-oc-canvas>.',
+      "- Put the values a person may want to tweak (colours, spacing, radius, type sizes) in CSS custom properties on :root and use them in the rules. The Library shows them as adjustment controls.",
+      "- Keep it self-contained: no CDNs, inline SVG for icons."
+    ];
+  }
+  return [];
+}
+
 // src/service/main.ts
 var PORT = Number(process.env.OPENCHAMBER_SERVICE_PORT);
 var TOKEN = process.env.OPENCHAMBER_SERVICE_TOKEN ?? "";
@@ -236,7 +368,9 @@ var state = { works: {}, chats: {} };
 var loadAll = async () => {
   config = await readJson(CONFIG_FILE, defaultConfig());
   state = await readJson(STATE_FILE, { works: {}, chats: {} });
+  state.meta ??= {};
 };
+var metaOf = (id) => (state.meta ??= {})[id] ?? {};
 var saveState = () => writeJson(STATE_FILE, state);
 var saveConfig = () => writeJson(CONFIG_FILE, config, true);
 var THEME_ID = "claude-desktop-dark";
@@ -519,22 +653,7 @@ async function publish(artifactId) {
 async function createArtifact(name, tags) {
   const dir = join(expandHome(config.workspaceDir), `${slugify(name)}-new-${randomBytes(3).toString("hex")}`);
   await mkdir(dir, { recursive: true });
-  const html = `<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>${name.replace(/</g, "&lt;")}</title>
-  <style>
-    body { font-family: system-ui, sans-serif; margin: 3rem auto; max-width: 42rem; padding: 0 1rem; line-height: 1.5; }
-  </style>
-</head>
-<body>
-  <h1>${name.replace(/</g, "&lt;")}</h1>
-  <p>Start editing this artifact, or ask the agent to build it.</p>
-</body>
-</html>
-`;
+  const html = templateFor(name, tags);
   await writeFile(join(dir, "index.html"), html);
   const { committed, files } = await uploadDirectory(dir, "index.html", "static", null, {
     kind: "new_artifact",
@@ -555,7 +674,7 @@ async function createArtifact(name, tags) {
   await saveState();
   return committed;
 }
-function chatContext(artifactId, work, reviewUrl) {
+function chatContext(artifactId, work, reviewUrl, tags = []) {
   return [
     `You are helping edit the artifact "${work.name}" (Artifact Server id ${artifactId}).`,
     `Its files are a local working copy in: ${work.dir}`,
@@ -565,7 +684,8 @@ function chatContext(artifactId, work, reviewUrl) {
     "Rules:",
     "- Make changes by editing files in that folder directly. Keep the artifact self-contained (relative paths for its own files).",
     "- Do not publish or upload it yourself; the user reviews the live preview and publishes from the Artifacts page in OpenChamber.",
-    "- When you finish a change, reply with a short summary of what changed."
+    "- When you finish a change, reply with a short summary of what changed.",
+    ...kindRules(tags)
   ].filter((l) => l !== null).join("\n");
 }
 async function sendChat(artifactId, text, projectId) {
@@ -580,12 +700,14 @@ async function sendChat(artifactId, text, projectId) {
     }
   }
   let reviewUrl;
+  let tags = [];
   try {
     const details = await api("GET", `/api/v1/artifacts/${enc(artifactId)}`);
     reviewUrl = details.current?.links?.review;
+    tags = details.artifact?.tags ?? [];
   } catch {
   }
-  const prompt = `${chatContext(artifactId, work, reviewUrl)}
+  const prompt = `${chatContext(artifactId, work, reviewUrl, tags)}
 
 Request:
 ${text}`;
@@ -627,7 +749,10 @@ var previewServer = createServer(async (req, res) => {
       info = await stat(full).catch(() => null);
     }
     if (!info && work.routingMode === "spa") full = safeJoin(work.dir, work.entryPath);
-    const bytes = await readFile(full);
+    let bytes = await readFile(full);
+    if (url.searchParams.has("print") && /\.html?$/i.test(full)) {
+      bytes = Buffer.from(bytes.toString("utf8").replace(/<\/body>/i, '<script>addEventListener("load",()=>setTimeout(()=>print(),300))</script></body>'));
+    }
     res.writeHead(200, { "content-type": mediaTypeOf(full), "cache-control": "no-store" }).end(bytes);
   } catch {
     res.writeHead(404).end("Not found");
@@ -637,6 +762,19 @@ previewServer.listen(0, "127.0.0.1", () => {
   const address = previewServer.address();
   if (address && typeof address === "object") previewPort = address.port;
 });
+async function saveDownload(name, bytes) {
+  const dir = join(homedir(), "Downloads");
+  await mkdir(dir, { recursive: true });
+  const clean = name.replace(/[\/\\:*?"<>|\u0000-\u001f]+/g, "-").replace(/^\.+/, "").slice(0, 120) || "export";
+  const dot = clean.lastIndexOf(".");
+  const [stem, ext] = dot > 0 ? [clean.slice(0, dot), clean.slice(dot)] : [clean, ""];
+  for (let i = 0; ; i++) {
+    const full = join(dir, i ? `${stem} (${i})${ext}` : clean);
+    if (await stat(full).catch(() => null)) continue;
+    await writeFile(full, bytes);
+    return full;
+  }
+}
 async function readBody(req) {
   const chunks = [];
   for await (const chunk of req) chunks.push(chunk);
@@ -701,6 +839,7 @@ async function route(ctx) {
     for (const item of page.artifacts ?? []) {
       item.local = Boolean(state.works[item.artifact.id]);
       item.dirty = item.local ? Boolean((await workStatus(item.artifact.id).catch(() => null))?.dirty) : false;
+      item.meta = metaOf(item.artifact.id);
     }
     return page;
   }
@@ -710,11 +849,14 @@ async function route(ctx) {
     if (!body.name?.trim()) throw new HttpError(400, "Name is required.");
     return createArtifact(body.name.trim(), Array.isArray(body.tags) ? body.tags : []);
   }
+  if (a === "downloads" && !id && method === "PUT") {
+    return { path: await saveDownload(query.get("name") ?? "export", new Uint8Array(await ctx.body())) };
+  }
   if (a !== "artifacts" || !id) throw new HttpError(404, "Unknown route", "NOT_FOUND");
   const artifactId = id;
   if (!b && method === "GET") {
     const details = await api("GET", `/api/v1/artifacts/${enc(artifactId)}`);
-    return { ...details, work: await workStatus(artifactId), sessionId: state.chats[artifactId] ?? null };
+    return { ...details, work: await workStatus(artifactId), sessionId: state.chats[artifactId] ?? null, meta: metaOf(artifactId) };
   }
   if (b === "versions" && !c && method === "GET") return api("GET", `/api/v1/artifacts/${enc(artifactId)}/versions`);
   if (b === "versions" && c && !d && method === "GET") {
@@ -722,6 +864,43 @@ async function route(ctx) {
   }
   if (b === "versions" && c && d === "file" && method === "GET") {
     return fetchVersionFile(artifactId, c, query.get("path") ?? "");
+  }
+  if (!b && method === "DELETE") {
+    const details = await api("GET", `/api/v1/artifacts/${enc(artifactId)}`);
+    const out = await api("DELETE", `/api/v1/artifacts/${enc(artifactId)}`, {
+      json: { expectedCurrentVersionId: details.artifact.currentVersionId },
+      headers: { "idempotency-key": `oc-artifacts-${randomUUID()}` }
+    });
+    delete state.works[artifactId];
+    delete state.chats[artifactId];
+    delete state.meta?.[artifactId];
+    await saveState();
+    return out;
+  }
+  if (b === "access" && method === "PATCH") {
+    const body = await ctx.json();
+    const details = await api("GET", `/api/v1/artifacts/${enc(artifactId)}`);
+    return api("PATCH", `/api/v1/artifacts/${enc(artifactId)}/access`, {
+      json: { accessSetting: body.accessSetting, expectedCurrentVersionId: details.artifact.currentVersionId },
+      headers: { "idempotency-key": `oc-artifacts-${randomUUID()}` }
+    });
+  }
+  if (b === "meta" && method === "PATCH") {
+    const body = await ctx.json();
+    const next = { ...metaOf(artifactId) };
+    for (const key of ["pinned", "archived"]) if (typeof body[key] === "boolean") next[key] = body[key];
+    if (typeof body.name === "string") next.name = body.name.trim().slice(0, 200) || void 0;
+    if (body.opened) next.openedAt = Date.now();
+    (state.meta ??= {})[artifactId] = next;
+    await saveState();
+    return next;
+  }
+  if (b === "export" && method === "POST") {
+    const details = await api("GET", `/api/v1/artifacts/${enc(artifactId)}`);
+    const versionId = query.get("versionId") || details.artifact.currentVersionId;
+    const res = await api("GET", `/api/v1/artifacts/${enc(artifactId)}/versions/${enc(versionId)}/archive`, { raw: true, headers: { accept: "*/*" } });
+    const name = metaOf(artifactId).name || details.artifact.name;
+    return { path: await saveDownload(`${slugify(name)}.zip`, new Uint8Array(await res.arrayBuffer())) };
   }
   if (b === "restore" && method === "POST") {
     const body = await ctx.json();
@@ -784,7 +963,7 @@ async function route(ctx) {
     }
     if (c === "preview-url" && method === "GET") {
       workOf(artifactId);
-      return { url: `http://127.0.0.1:${previewPort}/${previewToken}/${enc(artifactId)}/` };
+      return { url: `http://127.0.0.1:${previewPort}/${previewToken}/${enc(artifactId)}/${query.has("print") ? "?print=1" : ""}` };
     }
   }
   if (b === "publish" && method === "POST") return publish(artifactId);

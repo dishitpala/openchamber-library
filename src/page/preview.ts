@@ -39,7 +39,7 @@ export function resolveRel(fromPath: string, ref: string): string | null {
 
 export type BuiltPreview = { url: string; revoke: () => void };
 
-export async function buildPreview(paths: string[], entry: string, read: (p: string) => Promise<Uint8Array>): Promise<BuiltPreview> {
+export async function buildPreview(paths: string[], entry: string, read: (p: string) => Promise<Uint8Array>, inject?: (file: string) => string): Promise<BuiltPreview> {
   const bytes = new Map<string, Uint8Array>();
   await Promise.all(paths.map(async (p) => bytes.set(p, await read(p))));
   if (!bytes.has(entry)) throw new Error(`The entry file ${entry} is missing.`);
@@ -82,8 +82,8 @@ export async function buildPreview(paths: string[], entry: string, read: (p: str
     for (const el of Array.from(doc.querySelectorAll('[style]'))) el.setAttribute('style', rewriteCss(from, el.getAttribute('style')!));
     const picker = doc.createElement('script');
     picker.setAttribute('data-oc-picker', '');
-    picker.textContent = `(${pickerScript.toString()})(${JSON.stringify(from)});`;
-    (doc.head ?? doc.documentElement).prepend(picker);
+    picker.textContent = inject ? inject(from) : `(${pickerScript.toString()})(${JSON.stringify(from)});`;
+    if (picker.textContent) (doc.head ?? doc.documentElement).prepend(picker);
     return '<!doctype html>\n' + doc.documentElement.outerHTML;
   };
 

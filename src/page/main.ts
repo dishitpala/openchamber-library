@@ -1,4 +1,5 @@
-import { connectHost, HostRequestError } from '@openchamber/sdk';
+import { HostRequestError } from '@openchamber/sdk';
+import { host, svc, svcBytes, svcPutBytes, errText, toastError, toastOk, ServiceError } from './api';
 import { applyHostReady } from '@openchamber/sdk/ui';
 import { EditorView, basicSetup } from 'codemirror';
 import { EditorState, Compartment } from '@codemirror/state';
@@ -11,14 +12,18 @@ import { markdown as mdLang } from '@codemirror/lang-markdown';
 import { json } from '@codemirror/lang-json';
 import { oneDark } from '@codemirror/theme-one-dark';
 import { buildPreview, type BuiltPreview } from './preview';
+import { mountDoc } from './doc';
+import { mountDesign } from './design';
+import { openShareDialog, saveExport, saveZip, slug, htmlToMarkdown, htmlToText, htmlToWord, type AccessSetting } from './share';
+import type { MountedView, ViewCtx, Thread, Reply } from './view';
+import { DOC_STYLE } from '../service/templates';
 import { h, fill, icon, iconButton, confirmDialog, textDialog, openMenu, markdown, timeAgo, hueOf, initials, type Child } from './kit';
-
-const host = connectHost();
 
 // ================================================================== types
 
 type Artifact = { id: string; name: string; currentVersionId: string; projectId: string; tags: string[]; createdAt: string; accessSetting: string };
-type ListItem = { artifact: Artifact; commentCount: number; versionCount: number; local?: boolean; dirty?: boolean };
+type Meta = { pinned?: boolean; archived?: boolean; name?: string; openedAt?: number };
+type ListItem = { artifact: Artifact; commentCount: number; versionCount: number; local?: boolean; dirty?: boolean; meta?: Meta };
 type ManifestEntry = { path: string; mediaType: string; size: number; sha256: string };
 type FileStatus = { path: string; size: number; status: 'same' | 'modified' | 'added' | 'deleted' };
 type Work = { dir: string; baseVersionId: string; baseVersionNumber: number; entryPath: string; dirty: boolean; files: FileStatus[] } | null;
@@ -28,60 +33,13 @@ type Details = {
   links: { artifact: string };
   work: Work;
   sessionId: string | null;
+  meta?: Meta;
 };
 type Version = { version: { id: string; number: number; createdAt: string; publisherPrincipalId: string }; links: { review: string } };
-type Thread = {
-  id: string; body: string; state: 'open' | 'resolved'; path: string | null; versionId: string; createdAt: string; replyCount: number; anchor?: unknown;
-  author: { displayName: string; principalKind: string };
-};
-type Reply = { id: string; body: string; createdAt: string; author: { displayName: string } };
 type Picked = { file: string; selector: string; tag: string; text: string; html: string; point: { x: number; y: number } };
 type Annotation = Picked & { comment: string };
 type ChatMsg = { role: 'user' | 'agent'; text: string; at: number; notes?: { tag: string; label: string; comment: string }[] };
-type Tab = 'preview' | 'code' | 'comments' | 'versions';
-
-// ================================================================== service calls
-
-class ServiceError extends Error {
-  constructor(public status: number, message: string, public code?: string) {
-    super(message);
-  }
-}
-
-async function svc<T = any>(method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE', path: string, body?: unknown, query?: Record<string, string>): Promise<T> {
-  const res = await host.serviceRequest({ method, path, ...(query ? { query } : {}), ...(body !== undefined ? { body: JSON.stringify(body) } : {}) });
-  let data: any = null;
-  try {
-    data = res.body ? JSON.parse(res.body) : null;
-  } catch {
-    data = null;
-  }
-  if (res.status >= 400) throw new ServiceError(res.status, data?.error ?? `Service error ${res.status}`, data?.code);
-  return data as T;
-}
-
-async function svcBytes(path: string, query?: Record<string, string>): Promise<Uint8Array> {
-  const res = await host.serviceRequest({ method: 'GET', path, ...(query ? { query } : {}), responseType: 'bytes' });
-  if (res.status >= 400) {
-    let message = `Service error ${res.status}`;
-    try {
-      message = JSON.parse(new TextDecoder().decode(res.bytes)).error ?? message;
-    } catch {}
-    throw new ServiceError(res.status, message);
-  }
-  return res.bytes;
-}
-
-async function svcPutBytes(path: string, bytes: Uint8Array, query?: Record<string, string>) {
-  const copy = new Uint8Array(bytes.byteLength);
-  copy.set(bytes);
-  const res = await host.serviceRequest({ method: 'PUT', path, ...(query ? { query } : {}), bytes: copy });
-  if (res.status >= 400) throw new ServiceError(res.status, `Could not save (${res.status})`);
-}
-
-const errText = (e: unknown) => (e instanceof HostRequestError ? `${e.code}: ${e.message}` : e instanceof Error ? e.message : String(e));
-const toastError = (e: unknown) => void host.toast({ kind: 'error', message: errText(e).slice(0, 480) });
-const toastOk = (message: string) => void host.toast({ kind: 'success', message });
+type Tab = 'doc' | 'canvas' | 'preview' | 'code' | 'comments' | 'versions';
 
 // ================================================================== state
 
@@ -91,8 +49,9 @@ const ui = {
   listLoading: true,
   listError: '',
   search: '',
-  filter: 'all' as 'all' | 'local' | 'comments',
-  sort: 'newest' as 'newest' | 'comments' | 'name',
+  facets: { type: 'all', access: 'any', status: 'active', project: 'any' } as { type: string; access: string; status: 'active' | 'archived' | 'editing' | 'discussed'; project: string },
+  selecting: false,
+  checked: new Set<string>(),
   selectedId: null as string | null,
   details: null as Details | null,
   detailsError: '',
@@ -114,10 +73,7 @@ const ui = {
   layout: { sidebar: 272, agent: 360 },
   dark: true,
   view: 'home' as 'home' | 'detail',
-  folder: null as string | null, // Artifact Server project id shown as a folder
   projects: [] as { id: string; name: string }[],
-  gallery: 'grid' as 'grid' | 'list',
-  searchOpen: false,
 };
 
 let preview: BuiltPreview | null = null;
@@ -148,11 +104,10 @@ host.onReady((ctx) => {
 async function boot() {
   solo(h('div', { class: 'boot' }, h('div', { class: 'spinner' })));
   try {
-    const saved = (await host.storage.get('layout').catch(() => undefined)) as typeof ui.layout & { agentOpen?: boolean; gallery?: 'grid' | 'list' } | undefined;
+    const saved = (await host.storage.get('layout').catch(() => undefined)) as typeof ui.layout & { agentOpen?: boolean } | undefined;
     if (saved) {
       ui.layout = { sidebar: saved.sidebar ?? 272, agent: saved.agent ?? 360 };
       ui.agentOpen = saved.agentOpen ?? true;
-      ui.gallery = saved.gallery === 'list' ? 'list' : 'grid';
     }
     if (narrow()) ui.agentOpen = false;
     ui.config = await svc('GET', '/config');
@@ -240,7 +195,7 @@ function solo(node: Node) {
 }
 
 function saveLayout() {
-  void host.storage.set('layout', { ...ui.layout, agentOpen: ui.agentOpen, gallery: ui.gallery }).catch(() => {});
+  void host.storage.set('layout', { ...ui.layout, agentOpen: ui.agentOpen }).catch(() => {});
 }
 
 // ================================================================== setup / settings
@@ -336,18 +291,24 @@ function renderShell() {
   wireResizers();
 }
 
-// ================================================================== home (gallery)
+// ================================================================== home (library)
 
-type Kind = { id: string; label: string; icon: string; color: string; beta?: boolean; starter: string; prompt: string };
+type Kind = { id: string; label: string; one: string; icon: string; color: string; beta?: boolean; starter: string; prompt: string };
 const KINDS: Kind[] = [
-  { id: 'doc', label: 'Docs', icon: 'doc', color: '#0b4f9c', starter: 'A clean, readable document page.', prompt: 'Write this as a well-structured document: ' },
-  { id: 'slides', label: 'Slides', icon: 'slides', color: '#a3361a', starter: 'A slide deck. Use arrow keys to move between slides.', prompt: 'Turn this into a slide deck (one section per slide, arrow-key navigation) about: ' },
-  { id: 'sheet', label: 'Sheets', icon: 'sheet', color: '#0e6b1f', beta: true, starter: 'A table of data you can sort and edit.', prompt: 'Build an editable, sortable table for: ' },
-  { id: 'design', label: 'Design', icon: 'palette', color: '#4a2fa8', starter: 'A visual design or UI mockup.', prompt: 'Design a polished UI mockup for: ' },
-  { id: 'data', label: 'Data', icon: 'chart', color: '#9e1c2b', starter: 'A dashboard with charts.', prompt: 'Build a dashboard with charts (inline SVG, no CDNs) for: ' },
-  { id: 'whiteboard', label: 'Whiteboard', icon: 'shapes', color: '#86164f', beta: true, starter: 'A freeform board for shapes and notes.', prompt: 'Make an interactive whiteboard with shapes, sticky notes and connectors for: ' },
+  { id: 'doc', label: 'Docs', one: 'Doc', icon: 'doc', color: '#2b6cb0', starter: 'A document you can edit and comment on, with tabs.', prompt: 'Draft this document: ' },
+  { id: 'slides', label: 'Slides', one: 'Slides', icon: 'slides', color: '#c05621', starter: 'A slide deck. Use arrow keys to move between slides.', prompt: 'Turn this into a slide deck (one section per slide, arrow-key navigation) about: ' },
+  { id: 'design', label: 'Designs', one: 'Design', icon: 'palette', color: '#6b46c1', starter: 'Artboards on a canvas you can select, tweak and comment on.', prompt: 'Design polished screens for: ' },
+  { id: 'data', label: 'Data', one: 'Data', icon: 'chart', color: '#b83246', starter: 'A dashboard with charts.', prompt: 'Build a dashboard with charts (inline SVG, no CDNs) for: ' },
+  { id: 'sheet', label: 'Sheets', one: 'Sheet', icon: 'sheet', color: '#2f855a', beta: true, starter: 'A table of data you can sort and edit.', prompt: 'Build an editable, sortable table for: ' },
+  { id: 'whiteboard', label: 'Whiteboards', one: 'Whiteboard', icon: 'shapes', color: '#b83280', beta: true, starter: 'A freeform board for shapes and notes.', prompt: 'Make an interactive whiteboard with shapes, sticky notes and connectors for: ' },
 ];
 const kindOf = (tags: string[]) => KINDS.find((k) => tags.includes(k.id));
+const nameOf = (a: { id: string; name: string }) => ui.list.find((i) => i.artifact.id === a.id)?.meta?.name || (ui.details?.artifact.id === a.id ? ui.details.meta?.name : undefined) || a.name;
+const ACCESS: Record<string, { label: string; short: string; icon: string }> = {
+  restricted: { label: 'Only people invited', short: 'Private', icon: 'lock' },
+  account_required: { label: 'Signed-in members', short: 'Members', icon: 'users' },
+  public_link: { label: 'Anyone with the link', short: 'Public link', icon: 'globe' },
+};
 
 function goHome() {
   ui.view = 'home';
@@ -358,6 +319,7 @@ function goHome() {
   ui.editorDirty = false;
   editor?.destroy();
   editor = null;
+  unmountKindView();
   previewFrame = null;
   if (chatTimer) clearTimeout(chatTimer);
   chatTimer = null;
@@ -374,59 +336,146 @@ function renderHome() {
   const app = document.getElementById('app')!;
   app.className = 'home';
   app.removeAttribute('style');
-  const folder = ui.folder ? ui.projects.find((p) => p.id === ui.folder) : null;
-  const tab = (id: typeof ui.filter, label: string) =>
-    h('button', { class: `htab ${ui.filter === id ? 'on' : ''}`, role: 'tab', 'aria-selected': ui.filter === id ? 'true' : 'false', onclick: () => { ui.filter = id; renderHome(); } }, label);
   const search = h('input', {
-    class: 'home-search', id: 'search', placeholder: 'Search artifacts', value: ui.search, spellcheck: 'false',
+    class: 'home-search', id: 'search', placeholder: 'Search your library', value: ui.search, spellcheck: 'false',
     oninput: (ev: Event) => { ui.search = (ev.target as HTMLInputElement).value; debounceSearch(); },
     onkeydown: (ev: KeyboardEvent) => {
       if (ev.key === 'Escape') {
         const t = ev.target as HTMLInputElement;
-        if (t.value) { t.value = ''; ui.search = ''; void loadList(); } else { ui.searchOpen = false; renderHome(); }
+        if (t.value) { t.value = ''; ui.search = ''; void loadList(); } else t.blur();
       }
     },
   }) as HTMLInputElement;
-  const showSearch = ui.searchOpen || Boolean(ui.search);
   app.replaceChildren(h('div', { class: 'home-scroll' }, h('div', { class: 'home-inner' },
-    h('header', { class: 'home-head' },
-      folder
-        ? h('h1', { class: 'home-title crumbs-title' },
-            h('button', { class: 'crumb-link', onclick: () => { ui.folder = null; renderHome(); } }, 'Library'),
-            h('span', { class: 'crumb-sep', text: '/' }),
-            h('span', { text: folder.name }))
-        : h('h1', { class: 'home-title', text: 'Library' }),
-      h('div', { class: 'home-bar' },
-        h('nav', { class: 'htabs', role: 'tablist' }, tab('all', 'All'), tab('local', 'Editing'), tab('comments', 'Discussed')),
-        h('span', { class: 'grow' }),
-        showSearch ? h('div', { class: 'home-search-wrap' }, icon('search', 14), search) : null,
-        !showSearch ? iconButton('search', 'Search (/)', () => { ui.searchOpen = true; renderHome(); requestAnimationFrame(() => ($('#search') as HTMLInputElement | null)?.focus()); }) : null,
-        iconButton('filter', 'Sort', (e) => openSortMenu(e.currentTarget as HTMLElement)),
-        iconButton(ui.gallery === 'grid' ? 'list' : 'grid', ui.gallery === 'grid' ? 'Show as list' : 'Show as grid', () => { ui.gallery = ui.gallery === 'grid' ? 'list' : 'grid'; saveLayout(); renderHome(); }),
-        iconButton('settings', 'Settings', () => renderSetup(false)),
-        iconButton('plus', 'New artifact', () => newArtifact()))),
+    h('header', { class: 'lib-head' },
+      h('h1', { class: 'home-title', text: 'Library' }),
+      h('span', { class: 'grow' }),
+      h('div', { class: 'home-search-wrap' }, icon('search', 14), search, !ui.search ? h('kbd', { text: '/' }) : null),
+      h('button', { class: 'btn new-btn', onclick: (e: MouseEvent) => openNewMenu(e.currentTarget as HTMLElement) }, icon('plus', 15), 'New')),
     h('div', { id: 'theme-banner' }),
-    !folder && !ui.search ? h('section', { class: 'make' },
-      h('div', { class: 'make-label', text: 'Make something new' }),
-      h('div', { class: 'make-row' }, ...KINDS.map((k) =>
-        h('button', { class: 'make-tile', onclick: () => newArtifact(k), title: k.starter },
-          h('span', { class: 'make-art', style: { background: k.color } },
-            h('span', { class: 'make-scribble' }),
-            k.beta ? h('span', { class: 'make-beta', text: 'Beta' }) : null,
-            icon(k.icon, 40)),
-          h('span', { class: 'make-name', text: k.label }))))) : null,
-    h('section', { id: 'gallery', class: `gallery ${ui.gallery}` }))));
+    h('div', { class: 'lib-filters', id: 'lib-filters' }),
+    h('div', { class: 'bulk-bar', id: 'bulk-bar', hidden: !ui.selecting }),
+    h('section', { id: 'gallery', class: 'lib-list' }))));
+  renderFilters();
   renderGallery();
   renderThemeBanner();
 }
 
-function openSortMenu(anchor: HTMLElement) {
-  const set = (s: typeof ui.sort) => () => { ui.sort = s; renderGallery(); };
+function openNewMenu(anchor: HTMLElement) {
   openMenu(anchor, [
-    { label: 'Newest first', icon: ui.sort === 'newest' ? 'check' : undefined, onSelect: set('newest') },
-    { label: 'Most discussed', icon: ui.sort === 'comments' ? 'check' : undefined, onSelect: set('comments') },
-    { label: 'Name', icon: ui.sort === 'name' ? 'check' : undefined, onSelect: set('name') },
+    ...KINDS.map((k) => ({ label: k.one + (k.beta ? '  · Beta' : ''), icon: k.icon, onSelect: () => newArtifact(k) })),
+    'sep' as const,
+    { label: 'Blank artifact', icon: 'file', onSelect: () => newArtifact() },
   ]);
+}
+
+// ---- filters: Type, Sharing, Project, Status, plus Select mode
+
+function chip(label: string, value: string, active: boolean, onclick: (e: MouseEvent) => void) {
+  return h('button', { class: `fchip ${active ? 'on' : ''}`, onclick }, h('span', { class: 'fchip-label', text: label }), h('span', { text: value }), icon('chevron', 13));
+}
+
+function renderFilters() {
+  const bar = $('#lib-filters');
+  if (!bar) return;
+  const f = ui.facets;
+  const typeLabel = f.type === 'all' ? 'All types' : f.type === 'other' ? 'Other' : KINDS.find((k) => k.id === f.type)?.label ?? 'All types';
+  const pick = <K extends keyof typeof ui.facets>(key: K, opts: [typeof ui.facets[K], string, string?][]) => (e: MouseEvent) =>
+    openMenu(e.currentTarget as HTMLElement, opts.map(([v, label, ic]) => ({
+      label, icon: f[key] === v ? 'check' : ic, onSelect: () => { ui.facets[key] = v; renderFilters(); renderGallery(); },
+    })), 'left');
+  const projects = ui.projects.length > 1 ? ui.projects : [];
+  fill(bar,
+    chip('Type', typeLabel, f.type !== 'all', pick('type', [['all', 'All types'], ...KINDS.map((k) => [k.id, k.label] as [string, string]), ['other', 'Other']])),
+    chip('Sharing', f.access === 'any' ? 'Anyone' : ACCESS[f.access].short, f.access !== 'any', pick('access', [['any', 'Any sharing'], ...Object.entries(ACCESS).map(([k, v]) => [k, v.label] as [string, string])])),
+    projects.length ? chip('Project', f.project === 'any' ? 'All' : projects.find((p) => p.id === f.project)?.name ?? 'All', f.project !== 'any', pick('project', [['any', 'All projects'], ...projects.map((p) => [p.id, p.name] as [string, string])])) : null,
+    chip('Status', { active: 'Active', archived: 'Archived', editing: 'Editing', discussed: 'Has comments' }[f.status], f.status !== 'active', pick('status', [['active', 'Active'], ['editing', 'Editing locally'], ['discussed', 'Has comments'], ['archived', 'Archived']])),
+    h('span', { class: 'grow' }),
+    h('span', { class: 'muted small', id: 'lib-count' }),
+    iconButton('filter', 'More', (e) => openMenu(e.currentTarget as HTMLElement, [
+      { label: ui.selecting ? 'Stop selecting' : 'Select', icon: 'check', onSelect: () => setSelecting(!ui.selecting) },
+      { label: 'Reset filters', icon: 'undo', disabled: f.type === 'all' && f.access === 'any' && f.status === 'active' && f.project === 'any', onSelect: () => { ui.facets = { type: 'all', access: 'any', status: 'active', project: 'any' }; renderFilters(); renderGallery(); } },
+      'sep',
+      { label: 'Settings', icon: 'settings', onSelect: () => renderSetup(false) },
+    ])));
+}
+
+function setSelecting(on: boolean) {
+  ui.selecting = on;
+  ui.checked.clear();
+  renderGallery();
+}
+
+function renderBulkBar() {
+  const bar = $('#bulk-bar');
+  if (!bar) return;
+  bar.hidden = !ui.selecting;
+  if (!ui.selecting) return;
+  const ids = [...ui.checked];
+  const items = ui.list.filter((i) => ui.checked.has(i.artifact.id));
+  const allArchived = items.length > 0 && items.every((i) => i.meta?.archived);
+  const visible = visibleItems();
+  fill(bar,
+    h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: ids.length > 0 && ids.length === visible.length, onchange: (e: Event) => {
+      if ((e.target as HTMLInputElement).checked) visible.forEach((i) => ui.checked.add(i.artifact.id)); else ui.checked.clear();
+      renderGallery();
+    } }), h('span', { text: ids.length ? `${ids.length} selected` : 'Select all' })),
+    h('span', { class: 'grow' }),
+    h('button', { class: 'btn small ghost', disabled: !ids.length, onclick: () => bulkMeta({ pinned: !items.every((i) => i.meta?.pinned) }) }, icon('pin', 13), items.length && items.every((i) => i.meta?.pinned) ? 'Unpin' : 'Pin'),
+    h('button', { class: 'btn small ghost', disabled: !ids.length, onclick: () => bulkMeta({ archived: !allArchived }) }, icon('archive', 13), allArchived ? 'Unarchive' : 'Archive'),
+    h('button', { class: 'btn small ghost danger-text', disabled: !ids.length, onclick: () => deleteArtifacts(ids) }, icon('trash', 13), 'Delete'),
+    h('button', { class: 'btn small', onclick: () => setSelecting(false) }, 'Done'));
+}
+
+async function bulkMeta(patch: Partial<Meta>) {
+  const ids = [...ui.checked];
+  await Promise.all(ids.map((id) => setMeta(id, patch, false)));
+  ui.checked.clear();
+  renderGallery();
+}
+
+async function setMeta(id: string, patch: Partial<Meta> & { opened?: boolean }, rerender = true) {
+  try {
+    const meta = await svc<Meta>('PATCH', `/artifacts/${encodeURIComponent(id)}/meta`, patch);
+    const item = ui.list.find((i) => i.artifact.id === id);
+    if (item) item.meta = meta;
+    if (ui.details?.artifact.id === id) ui.details.meta = meta;
+    if (rerender && ui.view === 'home') renderGallery();
+  } catch (e) {
+    toastError(e);
+  }
+}
+
+async function deleteArtifacts(ids: string[]) {
+  const one = ids.length === 1 ? ui.list.find((i) => i.artifact.id === ids[0]) : null;
+  const ok = await confirmDialog(
+    one ? `Delete “${nameOf(one.artifact)}”?` : `Delete ${ids.length} artifacts?`,
+    'This removes every version and comment from the Artifact Server for everyone. It can’t be undone. Local working copies stay on disk.',
+    'Delete', true);
+  if (!ok) return;
+  let failed = 0;
+  for (const id of ids) {
+    try {
+      await svc('DELETE', `/artifacts/${encodeURIComponent(id)}`);
+      ui.list = ui.list.filter((i) => i.artifact.id !== id);
+    } catch (e) {
+      failed++;
+      toastError(e);
+    }
+  }
+  if (ids.length - failed > 0) toastOk(ids.length - failed === 1 ? 'Deleted' : `Deleted ${ids.length - failed} artifacts`);
+  ui.checked.clear();
+  if (ui.view === 'detail' && ui.selectedId && ids.includes(ui.selectedId)) goHome();
+  else renderGallery();
+}
+
+async function renameArtifact(id: string) {
+  const item = ui.list.find((i) => i.artifact.id === id);
+  const current = item ? nameOf(item.artifact) : ui.details?.artifact.id === id ? nameOf(ui.details.artifact) : '';
+  const name = await textDialog('Rename', { label: 'Name', value: current, hint: 'The new name shows in your Library. The Artifact Server keeps the name it was published with.', confirmLabel: 'Rename' });
+  if (!name || name === current) return;
+  await setMeta(id, { name });
+  if (ui.view === 'detail') { const hd = $('.hdr'); if (hd && ui.details) hd.replaceWith(renderHeader(ui.details)); }
 }
 
 let searchTimer: number | undefined;
@@ -449,6 +498,7 @@ async function loadList() {
     ui.listError = errText(e);
   }
   ui.listLoading = false;
+  if (ui.view === 'home') renderFilters();
   renderList();
 }
 
@@ -462,40 +512,36 @@ async function loadProjects() {
   }
 }
 
+const activityOf = (i: ListItem) => (i.artifact as Artifact & { updatedAt?: string }).updatedAt ?? i.artifact.createdAt;
+
 function visibleItems() {
-  let items = ui.list;
-  if (ui.filter === 'local') items = items.filter((i) => i.local);
-  if (ui.filter === 'comments') items = items.filter((i) => i.commentCount > 0);
-  if (ui.folder) items = items.filter((i) => i.artifact.projectId === ui.folder);
-  const sorted = [...items];
-  if (ui.sort === 'comments') sorted.sort((a, b) => b.commentCount - a.commentCount);
-  else if (ui.sort === 'name') sorted.sort((a, b) => a.artifact.name.localeCompare(b.artifact.name));
-  else sorted.sort((a, b) => b.artifact.createdAt.localeCompare(a.artifact.createdAt));
-  return sorted;
+  const f = ui.facets;
+  return ui.list
+    .filter((i) => (f.status === 'archived' ? i.meta?.archived : !i.meta?.archived))
+    .filter((i) => f.status !== 'editing' || i.local)
+    .filter((i) => f.status !== 'discussed' || i.commentCount > 0)
+    .filter((i) => f.type === 'all' || (f.type === 'other' ? !kindOf(i.artifact.tags) : i.artifact.tags.includes(f.type)))
+    .filter((i) => f.access === 'any' || i.artifact.accessSetting === f.access)
+    .filter((i) => f.project === 'any' || i.artifact.projectId === f.project)
+    .filter((i) => !ui.search || nameOf(i.artifact).toLowerCase().includes(ui.search.toLowerCase()) || i.artifact.name.toLowerCase().includes(ui.search.toLowerCase()))
+    .sort((a, b) => Number(Boolean(b.meta?.pinned)) - Number(Boolean(a.meta?.pinned)) || activityOf(b).localeCompare(activityOf(a)));
 }
 
-// Folders are Artifact Server projects; they only show when artifacts span more than one.
-function folders(items: ListItem[]) {
-  const byProject = new Map<string, ListItem[]>();
-  for (const i of items) byProject.set(i.artifact.projectId, [...(byProject.get(i.artifact.projectId) ?? []), i]);
-  if (byProject.size < 2) return [];
-  return [...byProject.entries()]
-    .map(([id, list]) => ({ id, name: ui.projects.find((p) => p.id === id)?.name ?? 'Project', items: list, latest: list.map((i) => i.artifact.createdAt).sort().pop()! }))
-    .sort((a, b) => b.latest.localeCompare(a.latest));
+function dayLabel(iso: string) {
+  const d = new Date(iso);
+  const start = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const days = Math.round((start(new Date()) - start(d)) / 864e5);
+  if (days <= 0) return 'Today';
+  if (days === 1) return 'Yesterday';
+  if (days < 7) return d.toLocaleDateString(undefined, { weekday: 'long' });
+  return d.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric', ...(d.getFullYear() !== new Date().getFullYear() ? { year: 'numeric' } : {}) });
 }
-const folderName = (projectId: string) => (ui.projects.length > 1 || folders(ui.list).length ? ui.projects.find((p) => p.id === projectId)?.name : undefined);
 
-const shortDate = (iso: string) => {
+const timeOf = (iso: string) => {
   const d = new Date(iso);
   const days = (Date.now() - d.getTime()) / 864e5;
-  if (days < 1) return timeAgo(iso);
-  return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', ...(d.getFullYear() !== new Date().getFullYear() ? { year: 'numeric' } : {}) });
+  return days < 1 ? d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }) : timeAgo(iso);
 };
-
-function tile(id: string, name: string, size = 32) {
-  const hue = hueOf(id);
-  return h('span', { class: 'tile', style: { width: `${size}px`, height: `${size}px`, fontSize: `${Math.round(size * 0.36)}px`, background: `hsl(${hue} 55% ${ui.dark ? 30 : 88}%)`, color: `hsl(${hue} 70% ${ui.dark ? 82 : 28}%)` } }, initials(name));
-}
 
 function renderList() {
   if (ui.view === 'home') renderGallery();
@@ -504,9 +550,9 @@ function renderList() {
 function renderGallery() {
   const g = $('#gallery');
   if (!g) return;
-  g.className = `gallery ${ui.gallery}`;
+  renderBulkBar();
   if (ui.listLoading && ui.list.length === 0) {
-    g.replaceChildren(...Array.from({ length: 6 }, () => h('div', { class: 'card-item skeleton' }, h('div', { class: 'thumb sk' }), h('div', { class: 'card-text' }, h('div', { class: 'sk line' }), h('div', { class: 'sk line short' })))));
+    g.replaceChildren(h('div', { class: 'day-head sk line short' }), ...Array.from({ length: 6 }, () => h('div', { class: 'lib-row skeleton' }, h('span', { class: 'kind-ic sk' }), h('div', { class: 'grow' }, h('div', { class: 'sk line' }), h('div', { class: 'sk line short' })))));
     return;
   }
   if (ui.listError) {
@@ -514,107 +560,87 @@ function renderGallery() {
     return;
   }
   const items = visibleItems();
+  const count = $('#lib-count');
+  if (count) count.textContent = items.length ? `${items.length} item${items.length === 1 ? '' : 's'}` : '';
   if (items.length === 0) {
-    g.replaceChildren(h('div', { class: 'gallery-empty' },
-      h('p', { class: 'muted', text: ui.search ? `Nothing matches “${ui.search}”.` : ui.filter === 'local' ? 'You haven’t edited any artifact here yet.' : ui.filter === 'comments' ? 'No artifact has comments.' : 'No artifacts yet. Pick something to make above.' })));
+    const filtered = ui.search || ui.facets.type !== 'all' || ui.facets.access !== 'any' || ui.facets.status !== 'active' || ui.facets.project !== 'any';
+    g.replaceChildren(filtered
+      ? h('div', { class: 'gallery-empty' }, h('p', { class: 'muted', text: ui.search ? `Nothing matches “${ui.search}”.` : ui.facets.status === 'archived' ? 'Nothing archived.' : 'Nothing matches these filters.' }))
+      : h('div', { class: 'lib-empty' },
+          h('h2', { class: 'lib-empty-title', text: 'Make something to keep' }),
+          h('p', { class: 'muted', text: 'Everything you make is saved here. Start from a template, or ask an agent to publish to your Artifact Server.' }),
+          h('div', { class: 'make-row' }, ...KINDS.map((k) =>
+            h('button', { class: 'make-tile', onclick: () => newArtifact(k), title: k.starter },
+              h('span', { class: 'make-art', style: { background: k.color } },
+                h('span', { class: 'make-scribble' }),
+                k.beta ? h('span', { class: 'make-beta', text: 'Beta' }) : null,
+                icon(k.icon, 34)),
+              h('span', { class: 'make-name', text: k.label }))))));
     return;
   }
-  const cards: { at: string; node: HTMLElement }[] = items.map((i) => ({ at: i.artifact.createdAt, node: artifactCard(i) }));
-  if (!ui.folder && !ui.search && ui.sort === 'newest') {
-    for (const f of folders(items)) cards.push({ at: f.latest, node: folderCard(f) });
-    cards.sort((a, b) => b.at.localeCompare(a.at));
-  }
-  g.replaceChildren(...cards.map((c) => c.node));
-  observeThumbs(g);
-}
-
-function artifactCard(item: ListItem) {
-  const a = item.artifact;
-  const sub = [kindOf(a.tags)?.label, ui.folder ? undefined : folderName(a.projectId), shortDate(a.createdAt)].filter(Boolean).join(' · ');
-  return h('button', { class: 'card-item', 'data-id': a.id, onclick: () => select(a.id), title: a.name },
-    h('div', { class: 'thumb' }, h('div', { class: 'thumb-page', 'data-thumb': a.id, 'data-version': a.currentVersionId }, tile(a.id, a.name, 34)),
-      h('div', { class: 'thumb-badges' },
-        item.dirty ? h('span', { class: 'tb warn', title: 'Unpublished changes' }, h('span', { class: 'dot warn' }), 'Unpublished') : item.local ? h('span', { class: 'tb', title: 'Has a local working copy' }, icon('pencil', 11)) : null,
-        item.commentCount ? h('span', { class: 'tb', title: `${item.commentCount} comments` }, icon('comment', 11), String(item.commentCount)) : null)),
-    h('div', { class: 'card-text' },
-      ui.gallery === 'list' ? tile(a.id, a.name, 28) : null,
-      h('div', { class: 'card-lines' },
-        h('div', { class: 'card-title ellipsis', text: a.name }),
-        h('div', { class: 'card-sub ellipsis', text: sub })),
-      ui.gallery === 'list' ? h('span', { class: 'card-ver muted', text: `v${item.versionCount}` }) : null));
-}
-
-function folderCard(f: { id: string; name: string; items: ListItem[]; latest: string }) {
-  const slots = Array.from({ length: 4 }, (_, i) => f.items[i]);
-  return h('button', { class: 'card-item folder', onclick: () => { ui.folder = f.id; renderHome(); }, title: f.name },
-    h('div', { class: 'thumb quad' }, ...slots.map((it) => it
-      ? h('div', { class: 'quad-slot' }, h('div', { class: 'thumb-page', 'data-thumb': it.artifact.id, 'data-version': it.artifact.currentVersionId }, tile(it.artifact.id, it.artifact.name, 22)))
-      : h('div', { class: 'quad-slot empty' }))),
-    h('div', { class: 'card-text' },
-      h('span', { class: 'folder-ic' }, icon('folder', 26)),
-      h('div', { class: 'card-lines' },
-        h('div', { class: 'card-title ellipsis', text: f.name }),
-        h('div', { class: 'card-sub ellipsis', text: `Folder · ${f.items.length} · ${shortDate(f.latest)}` }))));
-}
-
-// ---- live thumbnails: render each artifact's current version, scaled down, when it scrolls into view
-
-const thumbCache = new Map<string, Promise<string>>(); // `${id}@${version}` -> preview url
-let thumbQueue: (() => Promise<void>)[] = [];
-let thumbActive = 0;
-let thumbObserver: IntersectionObserver | null = null;
-
-function pumpThumbs() {
-  while (thumbActive < 3 && thumbQueue.length) {
-    const job = thumbQueue.shift()!;
-    thumbActive++;
-    void job().finally(() => { thumbActive--; pumpThumbs(); });
-  }
-}
-
-function thumbUrl(id: string, version: string) {
-  const key = `${id}@${version}`;
-  let p = thumbCache.get(key);
-  if (!p) {
-    p = new Promise<string>((resolve, reject) => {
-      thumbQueue.push(async () => {
-        try {
-          const vd = await svc<{ manifest: { entries: ManifestEntry[]; entryPath: string } }>('GET', `/artifacts/${encodeURIComponent(id)}/versions/${encodeURIComponent(version)}`);
-          const entries = vd.manifest.entries.filter((e) => e.size < 4_000_000).slice(0, 60);
-          const built = await buildPreview(entries.map((e) => e.path), vd.manifest.entryPath, (path) => svcBytes(`/artifacts/${encodeURIComponent(id)}/versions/${encodeURIComponent(version)}/file`, { path }));
-          resolve(built.url);
-        } catch (e) {
-          thumbCache.delete(key);
-          reject(e);
-        }
-      });
-      pumpThumbs();
-    });
-    thumbCache.set(key, p);
-  }
-  return p;
-}
-
-function observeThumbs(root: HTMLElement) {
-  thumbObserver?.disconnect();
-  thumbQueue = [];
-  thumbObserver = new IntersectionObserver((entries) => {
-    for (const en of entries) {
-      if (!en.isIntersecting) continue;
-      const el = en.target as HTMLElement;
-      thumbObserver!.unobserve(el);
-      void thumbUrl(el.dataset.thumb!, el.dataset.version!).then((url) => {
-        if (!el.isConnected) return;
-        const frame = h('iframe', { class: 'thumb-frame', sandbox: 'allow-scripts', src: url, tabindex: '-1', 'aria-hidden': 'true', loading: 'lazy' }) as HTMLIFrameElement;
-        const fit = () => { const w = el.clientWidth; if (w) frame.style.transform = `scale(${w / 1280})`; };
-        frame.addEventListener('load', () => el.classList.add('loaded'), { once: true });
-        el.replaceChildren(frame);
-        fit();
-        new ResizeObserver(fit).observe(el);
-      }).catch(() => el.classList.add('failed'));
+  const out: Node[] = [];
+  let group = '';
+  for (const i of items) {
+    const label = i.meta?.pinned && ui.facets.status !== 'archived' ? 'Pinned' : dayLabel(activityOf(i));
+    if (label !== group) {
+      group = label;
+      out.push(h('h2', { class: 'day-head', text: label }));
     }
-  }, { rootMargin: '300px' });
-  root.querySelectorAll<HTMLElement>('[data-thumb]').forEach((el) => thumbObserver!.observe(el));
+    out.push(libRow(i));
+  }
+  g.replaceChildren(...out);
+}
+
+function kindIcon(tags: string[], size = 34) {
+  const k = kindOf(tags);
+  return h('span', { class: 'kind-ic', style: { width: `${size}px`, height: `${size}px`, '--k': k?.color ?? '#8a877f' } as any }, icon(k?.icon ?? 'file', Math.round(size * 0.5)));
+}
+
+function libRow(item: ListItem) {
+  const a = item.artifact;
+  const k = kindOf(a.tags);
+  const access = ACCESS[a.accessSetting];
+  const project = ui.projects.length > 1 ? ui.projects.find((p) => p.id === a.projectId)?.name : undefined;
+  const checked = ui.checked.has(a.id);
+  const open = () => {
+    if (ui.selecting) {
+      if (checked) ui.checked.delete(a.id); else ui.checked.add(a.id);
+      renderGallery();
+    } else void select(a.id);
+  };
+  return h('div', { class: `lib-row ${checked ? 'checked' : ''}`, 'data-id': a.id, role: 'button', tabindex: '0', onclick: open, onkeydown: (e: KeyboardEvent) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); } } },
+    ui.selecting ? h('input', { type: 'checkbox', class: 'row-check', checked, tabindex: '-1', 'aria-label': 'Select' }) : null,
+    kindIcon(a.tags),
+    h('div', { class: 'lib-text' },
+      h('div', { class: 'lib-title' },
+        h('span', { class: 'ellipsis', text: nameOf(a) }),
+        item.meta?.pinned ? h('span', { class: 'pin-mark', title: 'Pinned' }, icon('pin', 12)) : null),
+      h('div', { class: 'lib-meta' },
+        h('span', { text: k?.one ?? 'Artifact' }),
+        project ? h('span', { text: project }) : null,
+        access ? h('span', { class: 'meta-ic', title: access.label }, icon(access.icon, 12), access.short) : null,
+        item.versionCount > 1 ? h('span', { text: `${item.versionCount} versions` }) : null)),
+    h('div', { class: 'lib-side' },
+      item.dirty ? h('span', { class: 'chip warn small', title: 'Unpublished changes in your working copy' }, h('span', { class: 'dot warn' }), 'Unpublished') : item.local ? h('span', { class: 'lib-badge', title: 'Has a local working copy' }, icon('pencil', 12)) : null,
+      item.commentCount ? h('span', { class: 'lib-badge', title: `${item.commentCount} comments` }, icon('comment', 12), String(item.commentCount)) : null,
+      h('span', { class: 'lib-time', text: timeOf(activityOf(item)) }),
+      !ui.selecting ? h('button', { class: 'icon-btn row-more', title: 'More', 'aria-label': 'More', onclick: (e: MouseEvent) => { e.stopPropagation(); openItemMenu(e.currentTarget as HTMLElement, item); } }, icon('more')) : null));
+}
+
+function openItemMenu(anchor: HTMLElement, item: ListItem) {
+  const a = item.artifact;
+  openMenu(anchor, [
+    { label: 'Open', icon: 'external', onSelect: () => select(a.id) },
+    { label: item.meta?.pinned ? 'Unpin' : 'Pin', icon: 'pin', onSelect: () => setMeta(a.id, { pinned: !item.meta?.pinned }) },
+    { label: 'Rename', icon: 'pencil', onSelect: () => renameArtifact(a.id) },
+    'sep',
+    { label: 'Share…', icon: 'share', onSelect: () => openShare(a.id) },
+    { label: 'Copy link', icon: 'link', onSelect: () => copyArtifactLink(a.id) },
+    { label: 'Download .zip', icon: 'download', onSelect: () => exportZip(a.id) },
+    'sep',
+    { label: item.meta?.archived ? 'Unarchive' : 'Archive', icon: 'archive', onSelect: () => setMeta(a.id, { archived: !item.meta?.archived }) },
+    { label: 'Delete', icon: 'trash', danger: true, onSelect: () => deleteArtifacts([a.id]) },
+  ]);
 }
 
 function moveSelection(delta: number) {
@@ -683,8 +709,10 @@ async function select(id: string) {
   ui.details = null;
   ui.detailsError = '';
   ui.versionCount = ui.list.find((i) => i.artifact.id === id)?.versionCount ?? 0;
+  unmountKindView();
+  ui.tab = defaultTab(ui.list.find((i) => i.artifact.id === id)?.artifact.tags ?? []);
+  void setMeta(id, { opened: true }, false);
   ui.chat = { sessionId: null, status: null, reply: null, sending: false };
-  thumbObserver?.disconnect();
   if (ui.view !== 'detail') {
     ui.view = 'detail';
     if (narrow()) ui.agentOpen = false;
@@ -763,13 +791,14 @@ function renderHeader(d: Details) {
   const work = d.work;
   const changed = work?.files.filter((f) => f.status !== 'same').length ?? 0;
   const behind = work && work.baseVersionId !== d.artifact.currentVersionId;
+  const inline = d.artifact.tags.includes('doc') || d.artifact.tags.includes('design');
   const state = !work
-    ? h('span', { class: 'chip', title: 'Not downloaded for editing yet' }, icon('eye', 12), 'Viewing')
+    ? h('span', { class: 'chip', title: inline ? 'Your first edit makes a working copy' : 'Not downloaded for editing yet' }, icon('eye', 12), inline ? 'Published' : 'Viewing')
     : work.dirty
       ? h('span', { class: 'chip warn', title: work.files.filter((f) => f.status !== 'same').map((f) => `${f.status}: ${f.path}`).join('\n') }, h('span', { class: 'dot warn' }), `${changed} unpublished change${changed === 1 ? '' : 's'}`)
       : h('span', { class: 'chip ok' }, icon('check', 12), 'In sync');
   const primary = !work
-    ? h('button', { class: 'btn primary', onclick: () => checkout() }, icon('pencil', 14), 'Edit locally')
+    ? (inline ? null : h('button', { class: 'btn primary', onclick: () => checkout() }, icon('pencil', 14), 'Edit locally'))
     : h('button', { class: 'btn primary', disabled: !work.dirty, onclick: () => publish(), title: work.dirty ? 'Upload the working copy as a new version' : 'No changes to publish' }, icon('upload', 14), `Publish v${d.current.version.number + 1}`);
   const more = iconButton('more', 'More actions', (e) => openMoreMenu(e.currentTarget as HTMLElement), 'bordered');
   const agentToggle = h('button', { class: `icon-btn bordered agent-toggle ${ui.agentOpen ? 'on' : ''}`, id: 'agent-toggle', title: 'Show or hide the agent (A)', 'aria-label': 'Toggle agent panel', onclick: () => toggleAgent() },
@@ -780,21 +809,23 @@ function renderHeader(d: Details) {
     h('div', { class: 'hdr-crumbs' },
       h('button', { class: 'crumb-link', onclick: () => leaveDetail() }, 'Library'),
       folder && ui.projects.length > 1 ? h('span', { class: 'crumb-sep', text: '/' }) : null,
-      folder && ui.projects.length > 1 ? h('button', { class: 'crumb-link', onclick: () => { ui.folder = folder.id; void leaveDetail(); } }, folder.name) : null,
+      folder && ui.projects.length > 1 ? h('button', { class: 'crumb-link', onclick: () => { ui.facets.project = folder.id; void leaveDetail(); } }, folder.name) : null,
       h('span', { class: 'crumb-sep', text: '/' })),
     h('div', { class: 'hdr-text' },
-      h('h1', { text: d.artifact.name, title: d.artifact.name }),
+      h('h1', { text: nameOf(d.artifact), title: nameOf(d.artifact), ondblclick: () => renameArtifact(d.artifact.id) }),
       h('div', { class: 'hdr-meta' },
         h('span', { text: `Version ${d.current.version.number}` }),
         h('span', { class: 'sep', text: '·' }),
         h('span', { text: `updated ${timeAgo(d.current.version.createdAt)}` }),
         h('span', { class: 'sep', text: '·' }),
-        h('span', { text: d.artifact.accessSetting === 'public_link' ? 'Public link' : 'Members only' }),
-        ...d.artifact.tags.map((t) => h('span', { class: 'tag', text: t })),
+        h('button', { class: 'meta-link', title: 'Sharing', onclick: () => openShare(d.artifact.id) }, icon(ACCESS[d.artifact.accessSetting]?.icon ?? 'lock', 12), ACCESS[d.artifact.accessSetting]?.short ?? d.artifact.accessSetting),
+        ...d.artifact.tags.filter((t) => !KINDS.some((k) => k.id === t)).map((t) => h('span', { class: 'tag', text: t })),
         behind ? h('span', { class: 'chip warn small', title: 'Someone published after your working copy was made' }, `Your copy is from v${work!.baseVersionNumber}`) : null)),
     h('span', { class: 'grow' }),
     state,
     primary,
+    h('button', { class: 'btn', onclick: () => openShare(d.artifact.id) }, icon('share', 14), 'Share'),
+    iconButton('download', 'Export', (e) => openExportMenu(e.currentTarget as HTMLElement), 'bordered'),
     more,
     agentToggle);
 }
@@ -802,7 +833,11 @@ function renderHeader(d: Details) {
 function openMoreMenu(anchor: HTMLElement) {
   const d = ui.details!;
   const work = d.work;
+  const meta = ui.list.find((i) => i.artifact.id === d.artifact.id)?.meta ?? d.meta ?? {};
   openMenu(anchor, [
+    { label: 'Rename', icon: 'pencil', onSelect: () => renameArtifact(d.artifact.id) },
+    { label: meta.pinned ? 'Unpin' : 'Pin to top of Library', icon: 'pin', onSelect: () => setMeta(d.artifact.id, { pinned: !meta.pinned }) },
+    'sep',
     { label: 'Open in Artifact Server', icon: 'external', onSelect: () => void host.openUrl(d.current.links.review) },
     { label: 'Copy review link', icon: 'link', onSelect: () => void host.writeClipboard(d.current.links.review).then(() => toastOk('Link copied')).catch(toastError) },
     'sep',
@@ -811,8 +846,18 @@ function openMoreMenu(anchor: HTMLElement) {
     { label: work ? 'Re-download current version' : 'Edit locally', icon: 'refresh', onSelect: () => checkout() },
     'sep',
     { label: 'Discard unpublished changes', icon: 'undo', danger: true, disabled: !work?.dirty, onSelect: () => discard() },
+    { label: meta.archived ? 'Unarchive' : 'Archive', icon: 'archive', onSelect: () => setMeta(d.artifact.id, { archived: !meta.archived }) },
+    { label: 'Delete', icon: 'trash', danger: true, onSelect: () => deleteArtifacts([d.artifact.id]) },
   ]);
 }
+
+function tabsFor(tags: string[]): [Tab, string, string][] {
+  const base: [Tab, string, string][] = [['preview', 'Preview', 'eye'], ['code', 'Code', 'code'], ['comments', 'Comments', 'comment'], ['versions', 'Versions', 'history']];
+  if (tags.includes('doc')) return [['doc', 'Doc', 'doc'], ['comments', 'Comments', 'comment'], ['versions', 'Versions', 'history'], ['preview', 'Preview', 'eye'], ['code', 'Code', 'code']];
+  if (tags.includes('design')) return [['canvas', 'Canvas', 'palette'], ['preview', 'Preview', 'eye'], ['comments', 'Comments', 'comment'], ['versions', 'Versions', 'history'], ['code', 'Code', 'code']];
+  return base;
+}
+const defaultTab = (tags: string[]) => tabsFor(tags)[0][0];
 
 function renderTabs() {
   const bar = $('#tabbar');
@@ -820,14 +865,13 @@ function renderTabs() {
   if (!bar || !d) return;
   const changed = d.work?.files.filter((f) => f.status !== 'same').length ?? 0;
   const openComments = ui.commentCounts.get(d.artifact.id);
-  const tab = (id: Tab, label: string, ic: string, badge?: Child) =>
-    h('button', { class: `tab ${ui.tab === id ? 'active' : ''}`, role: 'tab', 'aria-selected': ui.tab === id ? 'true' : 'false', onclick: () => switchTab(id) }, icon(ic, 14), label, badge);
+  const badge = (id: Tab): Child =>
+    id === 'code' && changed ? h('span', { class: 'count warn', text: String(changed) })
+      : id === 'comments' && openComments ? h('span', { class: 'count', text: String(openComments) })
+        : id === 'versions' ? h('span', { class: 'count muted', text: String(d.current.version.number) }) : null;
   fill(bar,
-    h('nav', { class: 'tabs', role: 'tablist' },
-      tab('preview', 'Preview', 'eye'),
-      tab('code', 'Code', 'code', changed ? h('span', { class: 'count warn', text: String(changed) }) : null),
-      tab('comments', 'Comments', 'comment', openComments ? h('span', { class: 'count', text: String(openComments) }) : null),
-      tab('versions', 'Versions', 'history', h('span', { class: 'count muted', text: String(d.current.version.number) }))));
+    h('nav', { class: 'tabs', role: 'tablist' }, ...tabsFor(d.artifact.tags).map(([id, label, ic]) =>
+      h('button', { class: `tab ${ui.tab === id ? 'active' : ''}`, role: 'tab', 'aria-selected': ui.tab === id ? 'true' : 'false', onclick: () => switchTab(id) }, icon(ic, 14), label, badge(id)))));
 }
 
 function previewToolbar(d: Details) {
@@ -859,6 +903,7 @@ async function switchTab(t: Tab) {
   if (t === ui.tab) return;
   if (ui.tab === 'code' && ui.editorDirty && !(await confirmDialog('Discard unsaved changes?', `${ui.openFile} has edits you haven’t saved.`, 'Discard', true))) return;
   if (ui.tab === 'code') ui.editorDirty = false;
+  await kindView?.flush().catch(() => {});
   ui.tab = t;
   ui.picking = false;
   renderTabs();
@@ -869,15 +914,217 @@ function renderContent() {
   const content = $('#content');
   if (!content || !ui.details) return;
   content.className = `content tab-${ui.tab}`;
+  unmountKindView();
   if (ui.tab !== 'code') {
     editor?.destroy();
     editor = null;
   }
-  if (ui.tab !== 'preview') previewFrame = null;
-  if (ui.tab === 'preview') void renderPreview(content);
+  if (ui.tab !== 'preview' && ui.tab !== 'canvas') previewFrame = null;
+  if (ui.tab === 'doc') kindView = mountDoc(content, viewCtx());
+  else if (ui.tab === 'canvas') kindView = mountDesign(content, viewCtx());
+  else if (ui.tab === 'preview') void renderPreview(content);
   else if (ui.tab === 'code') void renderCode(content);
   else if (ui.tab === 'comments') void renderComments(content);
   else void renderVersions(content);
+}
+
+// ================================================================== kind views (Doc, Canvas), share & export
+
+let kindView: MountedView | null = null;
+function unmountKindView() {
+  kindView?.destroy();
+  kindView = null;
+}
+
+/** Re-read the artifact's details without rebuilding the open view (header, tabs and list only). */
+async function quietRefresh() {
+  const id = ui.selectedId;
+  if (!id) return;
+  try {
+    const d = await svc<Details>('GET', `/artifacts/${encodeURIComponent(id)}`);
+    if (ui.selectedId !== id) return;
+    ui.details = d;
+    $('.hdr')?.replaceWith(renderHeader(d));
+    renderTabs();
+    const item = ui.list.find((i) => i.artifact.id === id);
+    if (item) { item.local = Boolean(d.work); item.dirty = Boolean(d.work?.dirty); }
+  } catch {}
+}
+
+async function buildFor(id: string, inject?: (file: string) => string): Promise<BuiltPreview> {
+  const d = ui.details!;
+  const e = encodeURIComponent(id);
+  if (d.work) {
+    const files = d.work.files.filter((f) => f.status !== 'deleted').map((f) => f.path);
+    return buildPreview(files, d.work.entryPath, (p) => svcBytes(`/artifacts/${e}/work/file`, { path: p }), inject);
+  }
+  const v = encodeURIComponent(d.current.version.id);
+  return buildPreview(d.current.manifest.entries.map((x) => x.path), d.current.manifest.entryPath, (p) => svcBytes(`/artifacts/${e}/versions/${v}/file`, { path: p }), inject);
+}
+
+function viewCtx(): ViewCtx {
+  const d = ui.details!;
+  const id = d.artifact.id;
+  const e = encodeURIComponent(id);
+  const cur = () => (ui.details?.artifact.id === id ? ui.details : null);
+  return {
+    artifactId: id,
+    name: nameOf(d.artifact),
+    dark: ui.dark,
+    hasWork: () => Boolean(cur()?.work),
+    entryPath: () => cur()?.work?.entryPath ?? cur()?.current.manifest.entryPath ?? d.current.manifest.entryPath,
+    read: (path) => {
+      const c = cur() ?? d;
+      return c.work ? svcBytes(`/artifacts/${e}/work/file`, { path }) : svcBytes(`/artifacts/${e}/versions/${encodeURIComponent(c.current.version.id)}/file`, { path });
+    },
+    write: async (path, data) => {
+      if (!cur()?.work) {
+        await svc('POST', `/artifacts/${e}/checkout`, {});
+        await quietRefresh();
+      }
+      await svcPutBytes(`/artifacts/${e}/work/file`, typeof data === 'string' ? new TextEncoder().encode(data) : data, { path });
+      await quietRefresh();
+    },
+    preview: (inject) => buildFor(id, inject),
+    sendToAgent: (text, label) => sendChat(text, label),
+    comments: {
+      list: async () => (await svc<{ items: Thread[] }>('GET', `/artifacts/${e}/comments`)).items,
+      post: async (body, anchor, path) => {
+        const c = cur() ?? d;
+        await svc('POST', `/artifacts/${e}/comments`, { versionId: c.work?.baseVersionId ?? c.artifact.currentVersionId, path: path ?? null, body, anchor });
+        void refreshCommentCount();
+      },
+      setState: async (tid, state) => {
+        await svc('PATCH', `/artifacts/${e}/comments/${encodeURIComponent(tid)}`, { state });
+        void refreshCommentCount();
+      },
+      reply: async (tid, body) => { await svc('POST', `/artifacts/${e}/comments/${encodeURIComponent(tid)}/replies`, { body }); },
+      replies: async (tid) => (await svc<{ replies: Reply[] }>('GET', `/artifacts/${e}/comments/${encodeURIComponent(tid)}`)).replies ?? [],
+    },
+    setFrame: (f) => {
+      previewFrame = f;
+      if (f) syncMarks();
+    },
+    openUrl: (u) => void host.openUrl(u),
+  };
+}
+
+async function detailsFor(id: string): Promise<Details> {
+  return ui.details?.artifact.id === id ? ui.details : svc<Details>('GET', `/artifacts/${encodeURIComponent(id)}`);
+}
+const shareLink = (d: Details) => d.links?.artifact ?? d.current.links.review;
+
+async function openShare(id: string) {
+  try {
+    const d = await detailsFor(id);
+    openShareDialog({
+      name: nameOf(d.artifact),
+      access: d.artifact.accessSetting as AccessSetting,
+      link: shareLink(d),
+      serverUrl: ui.config.serverUrl,
+      onChange: async (next) => {
+        const r = await svc<{ warning?: string | null }>('PATCH', `/artifacts/${encodeURIComponent(id)}/access`, { accessSetting: next });
+        const item = ui.list.find((i) => i.artifact.id === id);
+        if (item) item.artifact.accessSetting = next;
+        if (ui.details?.artifact.id === id) {
+          ui.details.artifact.accessSetting = next;
+          $('.hdr')?.replaceWith(renderHeader(ui.details));
+        }
+        if (ui.view === 'home') renderGallery();
+        return { warning: r?.warning };
+      },
+    });
+  } catch (e) {
+    toastError(e);
+  }
+}
+
+async function copyArtifactLink(id: string) {
+  try {
+    await host.writeClipboard(shareLink(await detailsFor(id)));
+    toastOk('Link copied');
+  } catch (e) {
+    toastError(e);
+  }
+}
+
+async function exportZip(id: string) {
+  try {
+    await saveZip(id);
+  } catch (e) {
+    toastError(e);
+  }
+}
+
+async function entryDocument() {
+  await kindView?.flush().catch(() => {});
+  const c = viewCtx();
+  const text = new TextDecoder().decode(await c.read(c.entryPath()));
+  return { text, doc: new DOMParser().parseFromString(text, 'text/html') };
+}
+
+async function exportAs(format: 'md' | 'word' | 'html' | 'txt' | 'copy-md' | 'standalone') {
+  const d = ui.details;
+  if (!d) return;
+  const name = nameOf(d.artifact);
+  try {
+    if (format === 'standalone') {
+      await kindView?.flush().catch(() => {});
+      const built = await buildFor(d.artifact.id, () => '');
+      const html = await (await fetch(built.url)).text();
+      built.revoke();
+      await saveExport(`${slug(name)}.html`, html);
+      return;
+    }
+    const { text, doc } = await entryDocument();
+    const root = doc.querySelector('main[data-oc-doc]') ?? doc.body;
+    if (format === 'md') await saveExport(`${slug(name)}.md`, htmlToMarkdown(root));
+    else if (format === 'copy-md') { await host.writeClipboard(htmlToMarkdown(root)); toastOk('Copied as Markdown'); }
+    else if (format === 'txt') await saveExport(`${slug(name)}.txt`, htmlToText(root));
+    else if (format === 'html') await saveExport(`${slug(name)}.html`, text);
+    else if (format === 'word') await saveExport(`${slug(name)}.doc`, htmlToWord(name, root.innerHTML, DOC_STYLE));
+  } catch (e) {
+    toastError(e);
+  }
+}
+
+async function exportPdf() {
+  const d = ui.details;
+  if (!d) return;
+  try {
+    await kindView?.flush().catch(() => {});
+    if (!d.work) {
+      await svc('POST', `/artifacts/${aid()}/checkout`, {});
+      await quietRefresh();
+    }
+    const { url } = await svc<{ url: string }>('GET', `/artifacts/${aid()}/work/preview-url`, undefined, { print: '1' });
+    await host.openUrl(url);
+    toastOk('Opened with the print dialog. Choose “Save as PDF”.');
+  } catch (e) {
+    toastError(e);
+  }
+}
+
+function openExportMenu(anchor: HTMLElement) {
+  const d = ui.details;
+  if (!d) return;
+  const isDoc = d.artifact.tags.includes('doc');
+  openMenu(anchor, isDoc ? [
+    { label: 'Markdown', icon: 'doc', hint: '.md', onSelect: () => exportAs('md') },
+    { label: 'Word', icon: 'doc', hint: '.doc', onSelect: () => exportAs('word') },
+    { label: 'PDF', icon: 'file', hint: 'print', onSelect: () => exportPdf() },
+    { label: 'HTML', icon: 'code', hint: '.html', onSelect: () => exportAs('html') },
+    { label: 'Plain text', icon: 'file', hint: '.txt', onSelect: () => exportAs('txt') },
+    'sep',
+    { label: 'Copy as Markdown', icon: 'link', onSelect: () => exportAs('copy-md') },
+    { label: 'All files', icon: 'download', hint: '.zip', onSelect: () => exportZip(d.artifact.id) },
+  ] : [
+    { label: 'Standalone HTML', icon: 'code', hint: '.html', onSelect: () => exportAs('standalone') },
+    { label: 'PDF', icon: 'file', hint: 'print', onSelect: () => exportPdf() },
+    { label: 'All files', icon: 'download', hint: '.zip', onSelect: () => exportZip(d.artifact.id) },
+    'sep',
+    { label: 'Copy link', icon: 'link', onSelect: () => copyArtifactLink(d.artifact.id) },
+  ]);
 }
 
 // ================================================================== preview
@@ -948,7 +1195,7 @@ function syncMarks() {
 }
 
 function setPicking(on: boolean) {
-  if (on && ui.tab !== 'preview') {
+  if (on && ui.tab !== 'preview' && ui.tab !== 'canvas') {
     ui.tab = 'preview';
     renderTabs();
     renderContent();
@@ -1413,7 +1660,6 @@ async function newArtifact(kind?: Kind) {
   try {
     const r = await svc('POST', '/artifacts/new', { name, tags: kind ? [kind.id] : [] });
     toastOk(`Created “${r.artifact.name}”`);
-    if (ui.folder && r.artifact.projectId !== ui.folder) ui.folder = null;
     await loadList();
     await select(r.artifact.id);
     if (kind) {
@@ -1446,7 +1692,12 @@ function pushHistory(id: string, msg: ChatMsg) {
   void host.storage.set(`chat:${id}`, list as unknown as never).catch(() => {});
 }
 
-const SUGGESTIONS = ['Make it responsive on mobile', 'Improve the visual hierarchy', 'Check accessibility and fix issues', 'Add a dark mode'];
+const SUGGESTIONS: Record<string, string[]> = {
+  doc: ['Tighten the writing and cut repetition', 'Add a short summary at the top', 'Turn lists of dates into a table', 'Point out unclear or unsupported claims'],
+  design: ['Make the mobile artboard feel calmer', 'Add a dark version of each screen', 'Check contrast and fix low-contrast text', 'Expose colours and spacing as tweaks'],
+  other: ['Make it responsive on mobile', 'Improve the visual hierarchy', 'Check accessibility and fix issues', 'Add a dark mode'],
+};
+const suggestionsFor = (tags: string[]) => SUGGESTIONS[tags.includes('doc') ? 'doc' : tags.includes('design') ? 'design' : 'other'];
 
 function renderAgent() {
   const panel = $('#agent');
@@ -1461,9 +1712,11 @@ function renderAgent() {
   } else if (msgs.length === 0 && !busy) {
     thread.append(h('div', { class: 'chat-empty' },
       h('div', { class: 'hero-icon' }, icon('sparkle', 20)),
-      h('h3', { text: 'Change it with an agent' }),
-      h('p', { class: 'muted', text: 'Describe a change, or click “Comment on element” in the preview to point at something. The agent edits your working copy; you review and publish.' }),
-      h('div', { class: 'suggestions' }, ...SUGGESTIONS.map((s) => h('button', { class: 'suggestion', onclick: () => { const i = document.getElementById('chat-input') as HTMLTextAreaElement | null; if (i) { i.value = s; i.focus(); autoGrow(i); } } }, s)))));
+      h('h3', { text: 'Change it with Claude' }),
+      h('p', { class: 'muted', text: ui.details?.artifact.tags.includes('doc')
+        ? 'Ask for a change, or select text in the doc and choose “Edit with Claude”. Edits land in your working copy; you publish when it reads right.'
+        : 'Describe a change, or point at an element (P) to comment on it. The agent edits your working copy; you review and publish.' }),
+      h('div', { class: 'suggestions' }, ...suggestionsFor(ui.details?.artifact.tags ?? []).map((s) => h('button', { class: 'suggestion', onclick: () => { const i = document.getElementById('chat-input') as HTMLTextAreaElement | null; if (i) { i.value = s; i.focus(); autoGrow(i); } } }, s)))));
   } else {
     for (const m of msgs) {
       if (m.role === 'user') {
@@ -1645,12 +1898,9 @@ document.addEventListener('keydown', (e) => {
   if (ui.view === 'home') {
     if (e.key === '/') {
       e.preventDefault();
-      ui.searchOpen = true;
-      if (!$('#search')) renderHome();
       ($('#search') as HTMLInputElement | null)?.focus();
-    } else if (e.key === 'Escape' && ui.folder) {
-      ui.folder = null;
-      renderHome();
+    } else if (e.key === 'Escape' && ui.selecting) {
+      setSelecting(false);
     }
     return;
   }
@@ -1668,7 +1918,8 @@ document.addEventListener('keydown', (e) => {
   } else if (e.key === 'a' && ui.details) {
     e.preventDefault();
     toggleAgent();
-  } else if (['1', '2', '3', '4'].includes(e.key) && ui.details) {
-    void switchTab((['preview', 'code', 'comments', 'versions'] as const)[Number(e.key) - 1]);
+  } else if (/^[1-5]$/.test(e.key) && ui.details) {
+    const t = tabsFor(ui.details.artifact.tags)[Number(e.key) - 1];
+    if (t) void switchTab(t[0]);
   }
 });

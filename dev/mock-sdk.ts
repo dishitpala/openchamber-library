@@ -30,13 +30,34 @@ const page = (title: string, accent: string, body: string) => `<!doctype html><h
 const css = `body{font-family:system-ui,sans-serif;margin:0;color:#1d1d1f;background:#f6f5f2}header{background:var(--accent);color:#fff;padding:48px 56px}header h1{margin:0 0 8px;font-size:34px}header p{margin:0;opacity:.85}main{padding:32px 56px;display:grid;grid-template-columns:repeat(3,1fr);gap:20px}.card{background:#fff;border-radius:12px;padding:20px;box-shadow:0 1px 3px rgba(0,0,0,.08)}.card h3{margin:0 0 6px}.card p{margin:0;color:#666;font-size:14px}button{background:var(--accent);color:#fff;border:0;border-radius:8px;padding:10px 16px;font-weight:600}`;
 const cards = (items: string[]) => `<main>${items.map((t, i) => `<div class="card"><h3>${t}</h3><p>Short description of ${t.toLowerCase()} for the plan.</p>${i === 0 ? '<p style="margin-top:12px"><button>Get started</button></p>' : ''}</div>`).join('')}</main>`;
 
-type MockArtifact = { id: string; project?: string; name: string; tags: string[]; created: number; versions: number; comments: number; files: Record<string, string>; local: boolean; dirty: boolean };
+import { docTemplate, designTemplate } from '../src/service/templates';
+type MockArtifact = { id: string; project?: string; name: string; tags: string[]; created: number; versions: number; comments: number; files: Record<string, string>; local: boolean; dirty: boolean; access?: string };
+const docHtml = docTemplate('Pocket 2.0 product brief').replace(/<section data-tab="Overview">[\s\S]*?<\/section>/, `<section data-tab="Overview">
+      <h1>Pocket 2.0 product brief</h1>
+      <p>Pocket helps people understand their money by <strong>narrating what happens</strong> as it happens. Version 2.0 focuses on shared budgets for households and a calmer, more readable timeline.</p>
+      <h2>Goals</h2>
+      <ul><li>Let two people share one budget without sharing every account.</li><li>Cut the time to answer “where did it go?” to under ten seconds.</li><li>Ship to the beta group by the end of February.</li></ul>
+      <h2>What we are not doing</h2>
+      <p>No investment tracking and no bill payments in this release. Both come up often in interviews, but they would double the scope.</p>
+      <blockquote>“I don’t want a spreadsheet. I want someone to tell me what changed.” — beta user</blockquote>
+      <h2>Milestones</h2>
+      <table><tr><th>Milestone</th><th>Owner</th><th>Date</th></tr><tr><td>Shared budgets alpha</td><td>Priya</td><td>Jan 15</td></tr><tr><td>Timeline redesign</td><td>Dishit</td><td>Feb 1</td></tr><tr><td>Beta</td><td>Team</td><td>Feb 28</td></tr></table>
+    </section>
+    <section data-tab="Research">
+      <h1>Research notes</h1>
+      <p>Twelve interviews in November. Most people check their balance daily but only review spending monthly.</p>
+    </section>
+    <section data-tab="Open questions">
+      <h1>Open questions</h1>
+      <p>Do shared budgets need their own notifications, or do they follow each person’s settings?</p>
+    </section>`);
+const designHtml = designTemplate('Pocket onboarding');
 const artifacts: MockArtifact[] = empty ? [] : [
   { id: 'art_1', name: 'Q1 Launch Plan', tags: ['plan', 'marketing'], created: 42, versions: 4, comments: 3, local: true, dirty: true,
     files: { 'index.html': page('Q1 Launch Plan', '#2f6fde', `<header><h1>Q1 Launch Plan</h1><p>Milestones, owners and the rollout checklist.</p></header>` + cards(['Positioning', 'Pricing', 'Channels', 'Timeline', 'Risks', 'Metrics'])), 'styles.css': css } },
-  { id: 'art_2', name: 'Onboarding flow — mobile mockups', tags: ['design'], created: 60 * 5, versions: 2, comments: 0, local: true, dirty: false,
-    files: { 'index.html': page('Onboarding', '#7b4fd6', `<header><h1>Onboarding flow</h1><p>Five screens, from welcome to first project.</p></header>` + cards(['Welcome', 'Sign in', 'Workspace', 'Invite', 'Done'])), 'styles.css': css } },
-  { id: 'art_3', name: 'Incident review: API latency', tags: ['postmortem'], created: 60 * 26, versions: 1, comments: 7, local: false, dirty: false,
+  { id: 'art_8', name: 'Pocket 2.0 product brief', tags: ['doc'], created: 18, versions: 3, comments: 2, local: true, dirty: false, files: { 'index.html': docHtml } },
+  { id: 'art_2', name: 'Onboarding flow — mobile mockups', tags: ['design'], created: 60 * 5, versions: 2, comments: 1, local: true, dirty: false, files: { 'index.html': designHtml } },
+  { id: 'art_3', access: 'public_link', name: 'Incident review: API latency', tags: ['doc', 'postmortem'], created: 60 * 26, versions: 1, comments: 7, local: false, dirty: false,
     files: { 'index.html': page('Incident review', '#c2410c', `<header><h1>Incident review</h1><p>p99 latency regression on Dec 9.</p></header>` + cards(['Timeline', 'Root cause', 'Fix', 'Follow-ups'])), 'styles.css': css } },
   { id: 'art_5', project: 'prj_pocket', name: 'Pocket — money that narrates itself', tags: ['design'], created: 60 * 24 * 2, versions: 3, comments: 0, local: false, dirty: false,
     files: { 'index.html': page('Pocket', '#111827', `<header><h1>Money that narrates itself.</h1><p>Personal finance, explained as it happens.</p></header>` + cards(['Overview', 'Accounts', 'Insights'])), 'styles.css': css } },
@@ -44,7 +65,7 @@ const artifacts: MockArtifact[] = empty ? [] : [
     files: { 'index.html': page('Pocket 2.0', '#be185d', `<header><h1>Pocket 2.0</h1><p>Roadmap review.</p></header>` + cards(['Why', 'What', 'When'])), 'styles.css': css } },
   { id: 'art_7', project: 'prj_news', name: 'News digest dashboard', tags: ['data'], created: 60 * 24 * 6, versions: 5, comments: 2, local: false, dirty: false,
     files: { 'index.html': page('News', '#9e1c2b', `<header><h1>News digest</h1><p>Stories by source and topic.</p></header>` + cards(['Sources', 'Topics', 'Trends', 'Alerts', 'Archive', 'Settings'])), 'styles.css': css } },
-  { id: 'art_4', name: 'Pricing page prototype', tags: ['prototype', 'web'], created: 60 * 24 * 3, versions: 9, comments: 1, local: false, dirty: false,
+  { id: 'art_4', access: 'restricted', name: 'Pricing page prototype', tags: ['prototype', 'web'], created: 60 * 24 * 3, versions: 9, comments: 1, local: false, dirty: false,
     files: { 'index.html': page('Pricing', '#0f766e', `<header><h1>Simple pricing</h1><p>Three plans, no surprises.</p></header>` + cards(['Starter', 'Team', 'Enterprise'])), 'styles.css': css } },
 ];
 const chats: Record<string, { status: string; reply: string | null }> = {
@@ -56,33 +77,50 @@ const threads = [
   { id: 't3', body: 'Typo in the pricing card.', state: 'resolved', path: 'index.html', versionId: 'ver_art_1_2', createdAt: iso(3000), replyCount: 0, author: { displayName: 'Dishit', principalKind: 'human' } },
 ];
 
+const docThreads = [
+  { id: 'd1', body: 'Can we say what “calmer” means here? Fewer notifications?', state: 'open', path: 'index.html', versionId: 'ver_art_8_3', createdAt: iso(25), replyCount: 0, author: { displayName: 'Priya', principalKind: 'human' }, anchor: { kind: 'text', tab: 'Overview', quote: 'a calmer, more readable timeline', prefix: 'households and ' } },
+  { id: 'd2', body: 'Feb 28 is tight with the holidays. Push to Mar 7?', state: 'open', path: 'index.html', versionId: 'ver_art_8_3', createdAt: iso(90), replyCount: 1, author: { displayName: 'Dishit', principalKind: 'human' }, anchor: { kind: 'text', tab: 'Overview', quote: 'Ship to the beta group by the end of February.' } },
+];
+const designThreads = [
+  { id: 'g1', body: 'Button feels heavy on mobile; try the outline style.', state: 'open', path: 'index.html', versionId: 'ver_art_2_2', createdAt: iso(40), replyCount: 0, author: { displayName: 'Priya', principalKind: 'human' }, anchor: { kind: 'element', selector: 'body > main > section:nth-of-type(1) > div > button', tag: 'button', text: 'Get started' } },
+];
+const meta: Record<string, Record<string, unknown>> = { art_4: { pinned: true } };
 const enc = new TextEncoder();
 const find = (id: string) => artifacts.find((a) => a.id === id)!;
 const details = (a: MockArtifact) => ({
-  artifact: { id: a.id, name: a.name, currentVersionId: `ver_${a.id}_${a.versions}`, projectId: a.project ?? 'prj_default', tags: a.tags, createdAt: iso(a.created), accessSetting: 'account_required' },
+  artifact: { id: a.id, name: a.name, currentVersionId: `ver_${a.id}_${a.versions}`, projectId: a.project ?? 'prj_default', tags: a.tags, createdAt: iso(a.created), accessSetting: a.access ?? 'account_required' },
+  meta: meta[a.id] ?? {},
   current: { manifest: { entryPath: 'index.html', entries: Object.keys(a.files).map((p) => ({ path: p, mediaType: 'text/html', size: a.files[p].length, sha256: 'x' })) }, version: { id: `ver_${a.id}_${a.versions}`, number: a.versions, createdAt: iso(a.created) }, links: { review: 'https://example.com/review' } },
   links: { artifact: 'https://example.com' },
   work: a.local ? { dir: `/home/you/Artifacts/${a.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`, baseVersionId: `ver_${a.id}_${a.versions}`, baseVersionNumber: a.versions, entryPath: 'index.html', dirty: a.dirty, files: Object.keys(a.files).map((p, i) => ({ path: p, size: a.files[p].length, status: a.dirty && i === 0 ? 'modified' : 'same' })) } : null,
   sessionId: chats[a.id] ? `ses_${a.id}` : null,
 });
 
-function route(method: string, path: string, query: Record<string, string>, body: any): unknown {
+function route(method: string, path: string, query: Record<string, string>, body: any, bytes?: Uint8Array): unknown {
   const parts = path.split('/').filter(Boolean);
   const [r, id, b, c, d] = parts;
   if (r === 'config') return method === 'GET' ? { serverUrl: 'https://artifacts.example.com', hasKey: !unconfigured, workspaceDir: '~/Artifacts', projectId: '' } : { saved: true };
   if (r === 'session') return { principal: 'you' };
   if (r === 'projects') return { projects: [{ id: 'prj_default', name: 'Default' }, { id: 'prj_pocket', name: 'Pocket' }, { id: 'prj_news', name: 'News' }] };
+  if (r === 'downloads') return { path: `/home/you/Downloads/${query.name}` };
   if (r === 'artifacts' && !id) {
     const q = (query.search ?? '').toLowerCase();
-    return { artifacts: artifacts.filter((a) => a.name.toLowerCase().includes(q)).map((a) => ({ artifact: details(a).artifact, commentCount: a.comments, versionCount: a.versions, local: a.local })), nextCursor: null };
+    return { artifacts: artifacts.filter((a) => a.name.toLowerCase().includes(q)).map((a) => ({ artifact: details(a).artifact, commentCount: a.comments, versionCount: a.versions, local: a.local, dirty: a.dirty, meta: meta[a.id] ?? {} })), nextCursor: null };
   }
   const a = find(id);
+  if (!b && method === 'DELETE') { artifacts.splice(artifacts.indexOf(a), 1); return {}; }
   if (!b) return details(a);
+  if (b === 'meta') { meta[a.id] = { ...(meta[a.id] ?? {}), ...body }; delete meta[a.id].opened; return meta[a.id]; }
+  if (b === 'access') { a.access = body.accessSetting; return { warning: body.accessSetting === 'public_link' ? null : 'New public requests are blocked. Copies already downloaded or cached outside Artifact Server cannot be recalled.' }; }
+  if (b === 'export') return { path: '/home/you/Downloads/export.zip' };
+  if (b === 'work' && c === 'file' && method === 'PUT') { a.files[query.path] = new TextDecoder().decode(bytes); a.local = true; a.dirty = true; return { written: true }; }
+  if (b === 'checkout') { a.local = true; return {}; }
   if (b === 'versions' && !c) return { versions: Array.from({ length: a.versions }, (_, i) => ({ version: { id: `ver_${a.id}_${a.versions - i}`, number: a.versions - i, createdAt: iso(a.created + i * 300), publisherPrincipalId: i % 2 ? 'service:key_agent' : 'user:dishit' }, links: { review: 'https://example.com' } })) };
   if (b === 'versions' && c && !d) return { manifest: details(a).current.manifest };
   if (b === 'versions' && d === 'file') return enc.encode(a.files[query.path]);
   if (b === 'work' && c === 'file') return enc.encode(a.files[query.path] ?? '');
-  if (b === 'comments' && !c) return { items: a.id === 'art_1' ? threads : [] };
+  if (b === 'comments' && !c && method === 'POST') return {};
+  if (b === 'comments' && !c) return { items: a.id === 'art_1' ? threads : a.id === 'art_8' ? docThreads : a.id === 'art_2' ? designThreads : [] };
   if (b === 'comments' && c) return { replies: [{ id: 'r1', body: 'Agreed — will add Jan 15 / Feb 1 / Mar 3.', createdAt: iso(20), author: { displayName: 'Agent' } }] };
   if (b === 'chat') return method === 'GET' ? { sessionId: chats[a.id] ? `ses_${a.id}` : null, ...(chats[a.id] ?? { status: null, reply: null }) } : { sessionId: `ses_${a.id}`, started: false };
   return {};
@@ -93,9 +131,9 @@ export function connectHost() {
   const ctx = { theme: { mode, tokens: mode === 'dark' ? dark : light }, surface: 'page', features: { serviceBytes: true } };
   return {
     onReady: (l: (c: unknown) => void) => (setTimeout(() => l(ctx), 0), () => {}),
-    serviceRequest: async (req: { method: string; path: string; query?: Record<string, string>; body?: string; responseType?: string }) => {
+    serviceRequest: async (req: { method: string; path: string; query?: Record<string, string>; body?: string; responseType?: string; bytes?: Uint8Array }) => {
       await new Promise((r) => setTimeout(r, 30));
-      const out = route(req.method, req.path, req.query ?? {}, req.body ? JSON.parse(req.body) : null);
+      const out = route(req.method, req.path, req.query ?? {}, req.body ? JSON.parse(req.body) : null, req.bytes);
       if (req.responseType === 'bytes') return { status: 200, bytes: out as Uint8Array };
       return { status: 200, body: JSON.stringify(out) };
     },
