@@ -24,8 +24,10 @@ In OpenChamber, open Settings → Extensions → Add and paste
 this folder. Approve the requested capabilities (sessions, local service,
 session control), then open **Your library** from the sidebar pages.
 
-The page offers to install the bundled **Claude Desktop Dark** theme; turn it on
-afterwards in Settings → Appearance.
+Installing the extension also installs the bundled **Claude Desktop Dark** theme
+(its service runs in the background for this). Turn it on in Settings → Appearance,
+under the dark theme. If you delete the theme, it stays deleted until a new
+version of the extension ships an updated theme.
 
 First run asks for your Artifact Server URL and an API key (Artifact Server → Settings → API keys,
 with artifact:read, artifact:create, artifact:publish:any, comment:write).

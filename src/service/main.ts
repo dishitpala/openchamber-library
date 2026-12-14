@@ -76,12 +76,41 @@ const THEMES_DIR = join(process.env.OPENCHAMBER_DATA_DIR ? resolve(process.env.O
 const THEME_TARGET = join(THEMES_DIR, `${THEME_ID}.json`);
 const THEME_DISMISSED = join(DATA_DIR, 'theme-dismissed');
 
+const THEME_AUTO = join(DATA_DIR, 'theme-auto-installed');
+const sha = (text: string) => createHash('sha256').update(text).digest('hex');
+
 async function themeStatus() {
   const bundled = await readFile(THEME_SOURCE, 'utf8');
   const installed = await readFile(THEME_TARGET, 'utf8').catch(() => null);
   const dismissed = await stat(THEME_DISMISSED).then(() => true, () => false);
+  const auto = await readFile(THEME_AUTO, 'utf8').then((t) => t.trim(), () => '');
   const name = (JSON.parse(bundled).metadata?.name as string) ?? THEME_ID;
-  return { name, installed: installed !== null, current: installed === bundled, dismissed };
+  return {
+    name,
+    installed: installed !== null,
+    current: installed === bundled,
+    dismissed,
+    // Installed by the service on its own and not yet acknowledged on the page.
+    autoInstalled: installed === bundled && auto === sha(bundled) && !dismissed,
+  };
+}
+
+// On start, copy the bundled theme once per theme version. A theme the user
+// deleted stays deleted until the bundled theme changes.
+async function autoInstallTheme() {
+  try {
+    const bundled = await readFile(THEME_SOURCE, 'utf8');
+    const hash = sha(bundled);
+    const done = await readFile(THEME_AUTO, 'utf8').then((t) => t.trim(), () => '');
+    if (done === hash) return;
+    const installed = await readFile(THEME_TARGET, 'utf8').catch(() => null);
+    if (installed !== bundled) await installTheme();
+    await mkdir(DATA_DIR, { recursive: true });
+    await writeFile(THEME_AUTO, hash);
+    await rm(THEME_DISMISSED, { force: true });
+  } catch (e) {
+    console.error('[artifacts] theme auto-install failed:', e);
+  }
 }
 
 async function installTheme() {
@@ -668,6 +697,7 @@ const server = createServer(async (req, res) => {
 
 await mkdir(DATA_DIR, { recursive: true });
 await loadAll();
+void autoInstallTheme();
 server.listen(PORT, '127.0.0.1');
 const shutdown = () => {
   server.close();

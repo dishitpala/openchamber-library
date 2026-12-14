@@ -171,7 +171,7 @@ async function boot() {
 
 // ================================================================== bundled theme
 
-type ThemeStatus = { name: string; installed: boolean; current: boolean; dismissed: boolean };
+type ThemeStatus = { name: string; installed: boolean; current: boolean; dismissed: boolean; autoInstalled?: boolean };
 let themeStatus: ThemeStatus | null = null;
 let themeJustInstalled = false;
 let themeBusy = false;
@@ -199,13 +199,14 @@ function renderThemeBanner() {
   const slot = document.getElementById('theme-banner');
   if (!slot) return;
   const t = themeStatus;
+  if (t?.autoInstalled) themeJustInstalled = true;
   if (!t || (t.current && !themeJustInstalled) || (t.dismissed && !t.installed)) { slot.replaceChildren(); return; }
   if (themeJustInstalled) {
     slot.replaceChildren(h('div', { class: 'theme-banner' },
       h('div', { class: 'theme-banner-text' },
         h('strong', { text: `${t.name} is installed.` }),
         h('span', { text: ' Turn it on in Settings → Appearance, under the dark theme.' })),
-      h('button', { class: 'btn small ghost', onclick: () => { themeJustInstalled = false; renderThemeBanner(); } }, 'Done')));
+      h('button', { class: 'btn small ghost', onclick: () => { themeJustInstalled = false; if (themeStatus) themeStatus.autoInstalled = false; renderThemeBanner(); void svc('POST', '/theme/dismiss').catch(() => {}); } }, 'Done')));
     return;
   }
   const update = t.installed && !t.current;
