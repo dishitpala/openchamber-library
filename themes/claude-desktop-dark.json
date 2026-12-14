@@ -1,0 +1,48 @@
+{
+  "metadata": { "id": "claude-desktop-dark", "name": "Claude Desktop Dark", "variant": "dark" },
+  "colors": {
+    "primary": { "base": "#d97757", "foreground": "#ffffff", "hover": "#e0896c", "active": "#c6613f" },
+    "surface": {
+      "background": "#1a1a1a",
+      "foreground": "#ececec",
+      "muted": "#262626",
+      "mutedForeground": "#a3a3a3",
+      "elevated": "#2f2f2f",
+      "edge": "#333333"
+    },
+    "interactive": {
+      "border": "#2a2a2a",
+      "selection": "#3a3a3a",
+      "selectionForeground": "#f5f5f5",
+      "hover": "#303030",
+      "focusRing": "#4a4a4a"
+    },
+    "chat": { "userMessageBackground": "#262626" },
+    "markdown": {
+      "link": "#6aa6e8",
+      "inlineCode": "#e6e6e6",
+      "inlineCodeBackground": "#2b2b2b",
+      "blockquote": "#a3a3a3"
+    },
+    "status": { "error": "#e5604f", "warning": "#d4a03a", "success": "#7fb069", "info": "#3b7ed5" },
+    "syntax": {
+      "base": {
+        "comment": "#7a7a7a", "keyword": "#d97757", "string": "#a8c98a", "number": "#d4a03a",
+        "function": "#6aa6e8", "variable": "#e6e6e6", "type": "#c99be0", "operator": "#b0b0b0"
+      }
+    }
+  },
+  "corners": 1.2,
+  "parts": {
+    "header": { "background": "#1a1a1a" },
+    "sidebar": { "background": "#262626", "edge": { "color": "#2a2a2a", "width": 1 } },
+    "chat": { "background": "#1a1a1a" },
+    "contextPanel": { "background": "#1a1a1a" },
+    "userMessage": { "background": "#262626", "foreground": "#ececec", "corners": "round" },
+    "composer": {
+      "background": "#2f2f2f",
+      "focusBorderColor": "#444444"
+    },
+    "sessionRow": { "selectedBackground": "#3a3a3a", "selectedForeground": "#ffffff" }
+  }
+}

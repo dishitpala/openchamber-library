@@ -1,0 +1,104 @@
+// Builds the page against the mock host and takes screenshots in headless Chrome.
+// Usage: node dev/shoot.mjs <outdir> [scenario...]
+import { build } from 'esbuild';
+import { mkdir, cp } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import puppeteer from 'puppeteer-core';
+import { createServer } from 'node:http';
+import { readFile } from 'node:fs/promises';
+
+const out = resolve(process.argv[2] ?? 'dev/out');
+const only = process.argv.slice(3);
+const site = resolve('dev/site');
+await mkdir(site, { recursive: true });
+await cp('page/index.html', `${site}/index.html`);
+await cp('page/style.css', `${site}/style.css`);
+await build({
+  entryPoints: ['src/page/main.ts'],
+  outfile: `${site}/main.js`,
+  bundle: true,
+  format: 'iife',
+  platform: 'browser',
+  target: 'es2022',
+  logLevel: 'warning',
+  plugins: [{
+    name: 'mock-sdk',
+    setup(b) {
+      b.onResolve({ filter: /^@openchamber\/sdk$/ }, () => ({ path: resolve('dev/mock-sdk.ts') }));
+    },
+  }],
+});
+
+const scenarios = {
+  'dark-home': { q: 'mode=dark', w: 1440, h: 900, home: true },
+  'light-home': { q: 'mode=light', w: 1440, h: 900, home: true },
+  'dark-home-list': { q: 'mode=dark', w: 1440, h: 900, home: true, act: async (page) => { await page.click('button[title="Show as list"]'); } },
+  'dark-folder': { q: 'mode=dark', w: 1440, h: 900, home: true, act: async (page) => { await page.click('.card-item.folder'); await new Promise((r) => setTimeout(r, 900)); } },
+  'dark-home-narrow': { q: 'mode=dark', w: 800, h: 900, home: true },
+  'dark-preview': { q: 'mode=dark', w: 1440, h: 900 },
+  'light-preview': { q: 'mode=light', w: 1440, h: 900 },
+  'dark-comments': { q: 'mode=dark', w: 1440, h: 900, tab: 'Comments' },
+  'dark-code': { q: 'mode=dark', w: 1440, h: 900, tab: 'Code' },
+  'dark-versions': { q: 'mode=dark', w: 1440, h: 900, tab: 'Versions' },
+  'dark-narrow': { q: 'mode=dark', w: 980, h: 760 },
+  'dark-empty': { q: 'mode=dark&empty', w: 1280, h: 800 },
+  'dark-setup': { q: 'mode=dark&unconfigured', w: 1280, h: 800 },
+  'dark-pick': { q: 'mode=dark', w: 1440, h: 900, pick: true },
+  'dark-menu': { q: 'mode=dark', w: 1440, h: 900, act: async (page) => { await page.click('button[title="More actions"]'); } },
+  'dark-dialog': { q: 'mode=dark', w: 1440, h: 900, home: true, act: async (page) => { await page.click('.make-tile:nth-child(2)'); await page.keyboard.type('Q2 roadmap'); } },
+  'dark-drawer': { q: 'mode=dark', w: 980, h: 760, act: async (page) => { await page.click('#agent-toggle'); } },
+  'dark-sent': { q: 'mode=dark', w: 1440, h: 900, pick: true, act: async (page) => {
+    await page.evaluate(() => [...document.querySelectorAll('.pick-composer button')].find((b) => b.textContent.includes('Send'))?.click());
+    await new Promise((r) => setTimeout(r, 400));
+    await page.click('#chat-input'); await page.keyboard.type('Also keep the cards the same height');
+  } },
+  'dark-queued': { q: 'mode=dark', w: 1440, h: 900, pick: true, act: async (page) => {
+    await page.evaluate(() => [...document.querySelectorAll('.pick-composer button')].find((b) => b.textContent.includes('Add to list'))?.click());
+    await new Promise((r) => setTimeout(r, 400));
+  } },
+};
+await mkdir(out, { recursive: true });
+const types = { html: 'text/html', js: 'text/javascript', css: 'text/css' };
+const server = createServer(async (req, res) => {
+  const file = new URL(req.url, 'http://x').pathname.replace(/^\/+/, '') || 'index.html';
+  const data = await readFile(`${site}/${file}`).catch(() => null);
+  if (!data) return void res.writeHead(404).end();
+  res.writeHead(200, { 'content-type': types[file.split('.').pop()] ?? 'application/octet-stream' }).end(data);
+});
+await new Promise((r) => server.listen(0, '127.0.0.1', r));
+const base = `http://127.0.0.1:${server.address().port}`;
+const browser = await puppeteer.launch({ executablePath: '/usr/bin/google-chrome', headless: true, args: ['--no-sandbox', '--allow-file-access-from-files'] });
+const errors = [];
+for (const [name, s] of Object.entries(scenarios)) {
+  if (only.length && !only.includes(name)) continue;
+  const page = await browser.newPage();
+  page.on('pageerror', (e) => errors.push(`${name}: ${e.message}`));
+  page.on('console', (m) => m.type() === 'error' && errors.push(`${name}: ${m.text()}`));
+  await page.setViewport({ width: s.w, height: s.h, deviceScaleFactor: 1 });
+  await page.goto(`${base}/index.html?${s.q}`);
+  await new Promise((r) => setTimeout(r, 1200));
+  if (!s.home && await page.$('.card-item[data-id="art_1"]')) { await page.click('.card-item[data-id="art_1"]'); await new Promise((r) => setTimeout(r, 900)); }
+  if (s.tab) {
+    await page.evaluate((t) => [...document.querySelectorAll('[role=tab], .tab')].find((b) => b.textContent.trim().startsWith(t))?.click(), s.tab);
+    await new Promise((r) => setTimeout(r, 700));
+  }
+  if (s.pick) {
+    await page.evaluate(() => document.getElementById('pick-btn')?.click());
+    await new Promise((r) => setTimeout(r, 200));
+    const frame = page.frames().find((f) => f !== page.mainFrame());
+    const h3 = frame && (await frame.$('main .card:nth-of-type(4) h3'));
+    const box = h3 && (await h3.boundingBox());
+    if (box) {
+      await page.mouse.click(box.x + 10, box.y + 8);
+      await new Promise((r) => setTimeout(r, 300));
+      await page.keyboard.type('Show the real dates here: Jan 15, Feb 1, Mar 3');
+    }
+  }
+  if (s.act) { await s.act(page); await new Promise((r) => setTimeout(r, 400)); }
+  await page.screenshot({ path: `${out}/${name}.png` });
+  await page.close();
+}
+await browser.close();
+server.close();
+if (errors.length) console.log('ERRORS:\n' + errors.join('\n'));
+console.log('screenshots in', out);
