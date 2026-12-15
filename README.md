@@ -33,6 +33,10 @@ What it does:
   is fixed when it starts, so picking another model starts a new conversation that carries
   the recent messages over.
 - **Designs** show only the screens on the canvas, with no page around them.
+- **Safe editing**: the doc is read-only while the agent edits it, saves never overwrite a file
+  changed elsewhere, and pending edits are saved before you switch artifacts or publish.
+- **Fits OpenChamber**: colours, syntax colours and text size come from your OpenChamber theme
+  and settings; works on phones; the Library's chats carry a book mark in the sessions sidebar.
 - Every artifact also has Preview, Code (built-in editor), Comments, Versions (preview, make
   current, edit from here), **Publish new version**, and an agent chat that edits the working
   copy. The agent lives in a collapsible panel on the left (A to show or hide).

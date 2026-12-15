@@ -125,6 +125,8 @@ export function mountDoc(root: HTMLElement, ctx: ViewCtx): MountedView {
   let saveTimer: number | undefined;
   let saving: Promise<void> | null = null;
   let dirty = false;
+  let lastText = ''; // the file as this editor last read or wrote it
+  let agentBusy = false;
   let threads: Thread[] = [];
   let activeThread: string | null = null;
   let composer: TextAnchor | null = null;
@@ -155,6 +157,8 @@ export function mountDoc(root: HTMLElement, ctx: ViewCtx): MountedView {
     try {
       const text = new TextDecoder().decode(await ctx.read(ctx.entryPath()));
       if (destroyed) return;
+      lastText = text;
+      shown = -1;
       srcDoc = new DOMParser().parseFromString(text, 'text/html');
       const main = srcDoc.querySelector('main[data-oc-doc]');
       if (main) {
@@ -168,6 +172,7 @@ export function mountDoc(root: HTMLElement, ctx: ViewCtx): MountedView {
       }
       active = Math.min(active, tabs.length - 1);
       setStatus(ctx.hasWork() ? 'saved' : 'view');
+      agentBusy = ctx.agentBusy();
       drawBar();
       drawRail();
       showTab(active);
@@ -232,7 +237,7 @@ export function mountDoc(root: HTMLElement, ctx: ViewCtx): MountedView {
     shown = i;
     page.innerHTML = tabs[i]?.html ?? '';
     if (!page.innerHTML.trim()) page.innerHTML = '<p><br></p>';
-    page.contentEditable = !needsConvert || convertible ? 'true' : 'false';
+    page.contentEditable = (!needsConvert || convertible) && !agentBusy ? 'true' : 'false';
     drawRail();
     drawBar();
     scroller.scrollTop = 0;
@@ -283,6 +288,11 @@ export function mountDoc(root: HTMLElement, ctx: ViewCtx): MountedView {
 
   function drawConvertNotice() {
     scroller.querySelector('.doc-convert')?.remove();
+    if (agentBusy) {
+      paper.before(h('div', { class: 'doc-convert busy' }, h('span', { class: 'spinner small' }),
+        h('div', { class: 'grow' }, h('strong', { text: 'The agent is editing this doc.' }), h('div', { class: 'muted small', text: 'It’s read-only until the agent finishes, so neither of you overwrites the other.' }))));
+      return;
+    }
     if (!needsConvert) return;
     paper.before(h('div', { class: 'doc-convert' },
       icon('doc', 16),
@@ -320,7 +330,7 @@ export function mountDoc(root: HTMLElement, ctx: ViewCtx): MountedView {
   }
 
   function queueSave(soon = false) {
-    if (needsConvert && !convertible) return;
+    if ((needsConvert && !convertible) || agentBusy) return;
     dirty = true;
     setStatus('unsaved');
     clearTimeout(saveTimer);
@@ -333,7 +343,23 @@ export function mountDoc(root: HTMLElement, ctx: ViewCtx): MountedView {
     if (saving) { await saving; return save(); }
     dirty = false;
     setStatus('saving');
-    saving = ctx.write(ctx.entryPath(), serialize())
+    const path = ctx.entryPath();
+    const next = serialize();
+    saving = (async () => {
+      // Never overwrite changes made outside this editor (the agent, the Code tab).
+      if (ctx.hasWork()) {
+        const onDisk = new TextDecoder().decode(await ctx.read(path));
+        if (onDisk !== lastText) {
+          if (!destroyed) {
+            toastError(new Error('This doc was changed elsewhere (probably by the agent), so it was reloaded. Your last few seconds of typing were not saved.'));
+            void load();
+          }
+          return;
+        }
+      }
+      await ctx.write(path, next);
+      lastText = next;
+    })()
       .then(() => { if (!destroyed) setStatus(dirty ? 'unsaved' : 'saved'); })
       .catch((e) => { dirty = true; if (!destroyed) setStatus('error'); toastError(e); })
       .finally(() => { saving = null; });
@@ -696,6 +722,24 @@ export function mountDoc(root: HTMLElement, ctx: ViewCtx): MountedView {
 
   return {
     async flush() { await save(); },
+    cancel() {
+      clearTimeout(saveTimer);
+      dirty = false;
+    },
+    setAgentBusy(busy: boolean) {
+      if (busy === agentBusy) return;
+      if (busy) {
+        void save().finally(() => {
+          agentBusy = true;
+          page.contentEditable = 'false';
+          fmt.hidden = true;
+          drawConvertNotice();
+        });
+      } else {
+        agentBusy = false;
+        void load(); // pick up what the agent wrote
+      }
+    },
     destroy() {
       destroyed = true;
       if (dirty) void save();

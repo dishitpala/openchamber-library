@@ -448,12 +448,13 @@ async function transcript(sessionId) {
   const items = [];
   let cursor;
   const raw = [];
-  for (let page = 0; page < 5; page++) {
-    const r = await ocGet(`/api/session/${encodeURIComponent(sessionId)}/message`, { limit: "200", order: "asc", ...cursor ? { cursor } : {} });
+  for (let page = 0; page < 2; page++) {
+    const r = await ocGet(`/api/session/${encodeURIComponent(sessionId)}/message`, { limit: "200", order: "desc", ...cursor ? { cursor } : {} });
     raw.push(...r?.data ?? []);
     cursor = r?.cursor?.next;
     if (!cursor || !(r?.data ?? []).length) break;
   }
+  raw.reverse();
   for (const m of raw) {
     const at = ms(m.time?.created);
     if (m.type === "user") {
@@ -491,7 +492,27 @@ function carryOver(items, max = 8) {
   return lines.join("\n\n");
 }
 function stripJsonc(text) {
-  return text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:"'])\/\/.*$/gm, "$1").replace(/,(\s*[}\]])/g, "$1");
+  let out = "";
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === '"') {
+      let j = i + 1;
+      while (j < text.length && text[j] !== '"') j += text[j] === "\\" ? 2 : 1;
+      out += text.slice(i, j + 1);
+      i = j;
+    } else if (c === "/" && text[i + 1] === "/") {
+      while (i < text.length && text[i] !== "\n") i++;
+      out += "\n";
+    } else if (c === "/" && text[i + 1] === "*") {
+      const end = text.indexOf("*/", i + 2);
+      i = end < 0 ? text.length : end + 1;
+    } else if (c === ",") {
+      let j = i + 1;
+      while (j < text.length && /\s/.test(text[j])) j++;
+      if (text[j] !== "}" && text[j] !== "]") out += c;
+    } else out += c;
+  }
+  return out;
 }
 async function readOpenCodeConfig() {
   const dir = join(homedir(), ".config", "opencode");
@@ -537,7 +558,15 @@ async function listModels() {
 }
 var asks = /* @__PURE__ */ new Map();
 var asksFor = (sessionId) => asks.get(sessionId) ?? [];
-var clearAsks = (sessionId) => asks.delete(sessionId);
+function clearAsks(sessionId, kinds) {
+  if (!kinds) {
+    asks.delete(sessionId);
+    return;
+  }
+  const left = asksFor(sessionId).filter((a) => !kinds.includes(a.kind));
+  if (left.length) asks.set(sessionId, left);
+  else asks.delete(sessionId);
+}
 function dropAsk(sessionId, id) {
   const left = asksFor(sessionId).filter((a) => (a.kind === "permission" ? a.requestId : a.id) !== id);
   if (left.length) asks.set(sessionId, left);
@@ -580,9 +609,18 @@ var defaultConfig = () => ({
   projectId: ""
 });
 async function readJson(file, fallback) {
+  let text;
   try {
-    return { ...fallback, ...JSON.parse(await readFile2(file, "utf8")) };
+    text = await readFile2(file, "utf8");
   } catch {
+    return fallback;
+  }
+  try {
+    return { ...fallback, ...JSON.parse(text) };
+  } catch {
+    await writeFile(`${file}.corrupt-${Date.now()}`, text).catch(() => {
+    });
+    console.error(`[library] ${file} could not be read; a copy was kept next to it.`);
     return fallback;
   }
 }
@@ -681,7 +719,8 @@ function requireConfigured() {
 async function api(method, path, init = {}) {
   requireConfigured();
   const url = path.startsWith("http") ? path : new URL(path, config.serverUrl).toString();
-  const headers = { authorization: `Bearer ${config.apiKey}`, accept: "application/json", ...init.headers };
+  const sameOrigin = new URL(url).origin === new URL(config.serverUrl).origin;
+  const headers = { ...sameOrigin ? { authorization: `Bearer ${config.apiKey}` } : {}, accept: "application/json", ...init.headers };
   let body;
   if (init.json !== void 0) {
     headers["content-type"] = "application/json";
@@ -795,16 +834,24 @@ async function checkout(artifactId, opts) {
     }
   }
   const dir = existing?.dir ?? join2(expandHome(config.workspaceDir), `${slugify(artifact.name)}-${artifactId.replace(/^art_/, "").slice(0, 8)}`);
-  await rm(dir, { recursive: true, force: true });
-  await mkdir(dir, { recursive: true });
+  const staging = `${dir}.download-${randomBytes(3).toString("hex")}`;
+  await mkdir(staging, { recursive: true });
   const baseFiles = {};
-  for (const entry of manifest.entries) {
-    const bytes = await fetchVersionFile(artifactId, versionId, entry.path);
-    const full = safeJoin(dir, entry.path);
-    await mkdir(dirname(full), { recursive: true });
-    await writeFile(full, bytes);
-    baseFiles[entry.path] = sha256(bytes);
+  try {
+    for (const entry of manifest.entries) {
+      const bytes = await fetchVersionFile(artifactId, versionId, entry.path);
+      const full = safeJoin(staging, entry.path);
+      await mkdir(dirname(full), { recursive: true });
+      await writeFile(full, bytes);
+      baseFiles[entry.path] = sha256(bytes);
+    }
+  } catch (error) {
+    await rm(staging, { recursive: true, force: true }).catch(() => {
+    });
+    throw error;
   }
+  await rm(dir, { recursive: true, force: true });
+  await rename(staging, dir);
   state.works[artifactId] = {
     dir,
     name: artifact.name,
@@ -932,6 +979,21 @@ function chatContext(artifactId, work, reviewUrl, tags = []) {
     ...kindRules(tags)
   ].filter((l) => l !== null).join("\n");
 }
+async function markChat(artifactId) {
+  const sessionId = state.chats[artifactId];
+  if (!sessionId) return;
+  const name = state.meta?.[artifactId]?.name || state.works[artifactId]?.name || "artifact";
+  let url;
+  try {
+    url = new URL(`/artifacts/${enc(artifactId)}`, config.serverUrl).toString();
+  } catch {
+  }
+  await host.setMark({ sessionId }, { icon: "book-open", tone: "info", text: `Chat about \u201C${name}\u201D`.slice(0, 200), ...url?.startsWith("https://") ? { url } : {} }).catch(() => {
+  });
+}
+async function markAllChats() {
+  for (const id of Object.keys(state.chats).slice(-150)) await markChat(id);
+}
 async function startChat(artifactId, text, model, projectId, earlier) {
   const work = workOf(artifactId);
   let reviewUrl;
@@ -961,6 +1023,7 @@ ${text}`;
   state.chats[artifactId] = started.sessionId;
   (state.chatModels ??= {})[artifactId] = model;
   await saveState();
+  void markChat(artifactId);
   return { sessionId: started.sessionId, started: true, switched: Boolean(earlier) };
 }
 async function sendChat(artifactId, text, projectId, model) {
@@ -970,12 +1033,16 @@ async function sendChat(artifactId, text, projectId, model) {
     const current = await sessionModel(existing) || state.chatModels?.[artifactId] || "";
     if (model !== void 0 && model !== "" && model !== current) {
       const earlier = canReadOpenCode() ? carryOver(await transcript(existing).catch(() => [])) : "";
+      await host.sessions.stop(existing).catch(() => {
+      });
       clearAsks(existing);
+      void host.setMark({ sessionId: existing }, null).catch(() => {
+      });
       return startChat(artifactId, text, model, projectId, earlier || " ");
     }
     try {
       await host.sessions.send(existing, text);
-      clearAsks(existing);
+      clearAsks(existing, ["form", "page"]);
       return { sessionId: existing, started: false, switched: false };
     } catch (error) {
       if (error.status !== 404 && !/not.?found/i.test(String(error.message))) throw error;
@@ -990,7 +1057,7 @@ async function chatStatus(artifactId) {
     host.sessions.status(sessionId).then((s) => s.status).catch(() => null),
     sessionModel(sessionId)
   ]);
-  if (status !== "waiting") clearAsks(sessionId);
+  if (status === "idle") clearAsks(sessionId);
   const reply = canReadOpenCode() ? null : await host.sessions.lastReply(sessionId).then((r) => r.reply).catch(() => null);
   return { sessionId, status, reply, asks: asksFor(sessionId), model: model || state.chatModels?.[artifactId] || "", transcript: canReadOpenCode() };
 }
@@ -1101,7 +1168,12 @@ async function route(ctx) {
     if (method === "PUT") {
       const body = await ctx.json();
       if (typeof body.serverUrl === "string" && body.serverUrl.trim()) {
-        const u = new URL(body.serverUrl.trim());
+        let u;
+        try {
+          u = new URL(body.serverUrl.trim());
+        } catch {
+          throw new HttpError(400, "That is not a valid URL.");
+        }
         if (u.protocol !== "https:" && u.hostname !== "127.0.0.1" && u.hostname !== "localhost") {
           throw new HttpError(400, "The server URL must use https.");
         }
@@ -1135,6 +1207,7 @@ async function route(ctx) {
   if (a === "session-events" && method === "POST") {
     const known = new Set(Object.values(state.chats));
     const out = onSessionEvent((await ctx.body()).toString("utf8"), (sid) => known.has(sid));
+    if (!out.result.ok) throw new HttpError(400, out.result.error);
     if (out.sessionId) {
       const artifactId2 = Object.keys(state.chats).find((k) => state.chats[k] === out.sessionId);
       void host.emit("chat", { artifactId: artifactId2 ?? null }).catch(() => {
@@ -1185,6 +1258,7 @@ async function route(ctx) {
     for (const key of ["pinned", "archived"]) if (typeof body[key] === "boolean") next[key] = body[key];
     if (typeof body.name === "string") next.name = body.name.trim().slice(0, 200) || void 0;
     if (next.name && state.works[artifactId]) state.works[artifactId].name = next.name;
+    if (typeof body.name === "string") setTimeout(() => void markChat(artifactId));
     if (body.opened) next.openedAt = Date.now();
     (state.meta ??= {})[artifactId] = next;
     await saveState();
@@ -1277,8 +1351,14 @@ async function route(ctx) {
       return sendChat(artifactId, body.text.trim(), body.projectId, typeof body.model === "string" ? body.model : void 0);
     }
     if (method === "DELETE") {
-      if (state.chats[artifactId]) clearAsks(state.chats[artifactId]);
+      if (state.chats[artifactId]) {
+        clearAsks(state.chats[artifactId]);
+        void host.setMark({ sessionId: state.chats[artifactId] }, null).catch(() => {
+        });
+      }
       delete state.chats[artifactId];
+      delete state.chatModels?.[artifactId];
+      delete state.chatModels?.[artifactId];
       await saveState();
       return { forgotten: true };
     }
@@ -1303,7 +1383,11 @@ var server = createServer(async (req, res) => {
     body,
     json: async () => {
       const raw = (await body()).toString("utf8");
-      return raw ? JSON.parse(raw) : {};
+      try {
+        return raw ? JSON.parse(raw) : {};
+      } catch {
+        throw new HttpError(400, "The request body is not valid JSON.", "BAD_JSON");
+      }
     }
   };
   try {
@@ -1317,6 +1401,7 @@ var server = createServer(async (req, res) => {
 await mkdir(DATA_DIR, { recursive: true });
 await loadAll();
 void autoInstallTheme();
+void markAllChats();
 server.listen(PORT, "127.0.0.1");
 var shutdown = () => {
   server.close();

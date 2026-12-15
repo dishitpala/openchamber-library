@@ -10,7 +10,7 @@ import { css } from '@codemirror/lang-css';
 import { javascript } from '@codemirror/lang-javascript';
 import { markdown as mdLang } from '@codemirror/lang-markdown';
 import { json } from '@codemirror/lang-json';
-import { oneDark } from '@codemirror/theme-one-dark';
+import { hostEditorTheme } from './cm-theme';
 import { buildPreview, type BuiltPreview } from './preview';
 import { mountDoc } from './doc';
 import { mountDesign } from './design';
@@ -86,7 +86,11 @@ const aid = () => encodeURIComponent(ui.selectedId!);
 const $ = (sel: string) => document.querySelector(sel) as HTMLElement | null;
 const pending = () => (ui.selectedId ? ui.annotations.get(ui.selectedId) ?? [] : []);
 const history = () => (ui.selectedId ? ui.history.get(ui.selectedId) ?? [] : []);
-const narrow = () => window.innerWidth < 1100;
+let formFactor: 'phone' | 'tablet' | 'desktop' = 'desktop';
+let deviceStorage = false;
+const narrow = () => formFactor === 'phone' || window.innerWidth < 1100;
+// Panel sizes are a per-device preference when the host can keep them apart.
+const layoutStore = () => (deviceStorage ? { scope: 'device' as const } : undefined);
 
 // ================================================================== boot
 
@@ -95,7 +99,18 @@ host.onReady((ctx) => {
   applyHostReady(ctx, document.documentElement);
   ui.dark = ctx.theme.mode === 'dark';
   document.documentElement.dataset.mode = ctx.theme.mode;
-  editor?.dispatch({ effects: themeCompartment.reconfigure(ui.dark ? oneDark : []) });
+  const device = (ctx as { device?: { formFactor: typeof formFactor; pointer: string; insets: { top: number; right: number; bottom: number; left: number }; keyboard: number } }).device;
+  deviceStorage = Boolean((ctx as { features?: { deviceStorage?: true } }).features?.deviceStorage);
+  if (device) {
+    formFactor = device.formFactor;
+    const root = document.documentElement;
+    root.dataset.formFactor = device.formFactor;
+    root.dataset.pointer = device.pointer;
+    for (const side of ['top', 'right', 'bottom', 'left'] as const) root.style.setProperty(`--inset-${side}`, `${device.insets[side] ?? 0}px`);
+    root.style.setProperty('--keyboard', `${device.keyboard ?? 0}px`);
+    if (booted) applyAgentVisibility();
+  }
+  editor?.dispatch({ effects: themeCompartment.reconfigure(hostEditorTheme(ui.dark)) });
   if (booted) return;
   booted = true;
   void boot();
@@ -104,7 +119,7 @@ host.onReady((ctx) => {
 async function boot() {
   solo(h('div', { class: 'boot' }, h('div', { class: 'spinner' })));
   try {
-    const saved = (await host.storage.get('layout').catch(() => undefined)) as typeof ui.layout & { agentOpen?: boolean } | undefined;
+    const saved = (await host.storage.get('layout', layoutStore()).catch(() => undefined)) as typeof ui.layout & { agentOpen?: boolean } | undefined;
     if (saved) {
       ui.layout = { sidebar: saved.sidebar ?? 272, agent: saved.agent ?? 360 };
       ui.agentOpen = saved.agentOpen ?? true;
@@ -195,7 +210,7 @@ function solo(node: Node) {
 }
 
 function saveLayout() {
-  void host.storage.set('layout', { ...ui.layout, agentOpen: ui.agentOpen }).catch(() => {});
+  void host.storage.set('layout', { ...ui.layout, agentOpen: ui.agentOpen }, layoutStore()).catch(() => {});
 }
 
 // ================================================================== setup / settings
@@ -328,6 +343,7 @@ function goHome() {
 
 async function leaveDetail() {
   if (ui.editorDirty && !(await confirmDialog('Discard unsaved changes?', `${ui.openFile} has edits you haven’t saved.`, 'Discard', true))) return;
+  await kindView?.flush().catch(() => {});
   goHome();
   void loadList();
 }
@@ -710,6 +726,9 @@ window.addEventListener('resize', () => applyAgentVisibility());
 async function select(id: string) {
   if (id === ui.selectedId) return;
   if (ui.editorDirty && !(await confirmDialog('Discard unsaved changes?', `${ui.openFile} has edits you haven’t saved.`, 'Discard', true))) return;
+  // Save the open doc or design while its artifact is still the selected one.
+  await kindView?.flush().catch(() => {});
+  unmountKindView();
   ui.selectedId = id;
   ui.picking = false;
   ui.openFile = null;
@@ -972,19 +991,24 @@ function viewCtx(): ViewCtx {
   const id = d.artifact.id;
   const e = encodeURIComponent(id);
   const cur = () => (ui.details?.artifact.id === id ? ui.details : null);
+  // Whether this artifact has a working copy, kept here so a save after switching away still goes to it.
+  let local = Boolean(d.work);
+  const work = () => local || Boolean(cur()?.work);
   return {
     artifactId: id,
     name: nameOf(d.artifact),
     dark: ui.dark,
-    hasWork: () => Boolean(cur()?.work),
+    hasWork: work,
+    agentBusy: () => ui.selectedId === id && ui.chat.status === 'busy',
     entryPath: () => cur()?.work?.entryPath ?? cur()?.current.manifest.entryPath ?? d.current.manifest.entryPath,
     read: (path) => {
       const c = cur() ?? d;
-      return c.work ? svcBytes(`/artifacts/${e}/work/file`, { path }) : svcBytes(`/artifacts/${e}/versions/${encodeURIComponent(c.current.version.id)}/file`, { path });
+      return work() ? svcBytes(`/artifacts/${e}/work/file`, { path }) : svcBytes(`/artifacts/${e}/versions/${encodeURIComponent(c.current.version.id)}/file`, { path });
     },
     write: async (path, data) => {
-      if (!cur()?.work) {
+      if (!work()) {
         await svc('POST', `/artifacts/${e}/checkout`, {});
+        local = true;
         await quietRefresh();
       }
       await svcPutBytes(`/artifacts/${e}/work/file`, typeof data === 'string' ? new TextEncoder().encode(data) : data, { path });
@@ -1375,7 +1399,7 @@ async function renderCode(content: HTMLElement) {
         basicSetup,
         keymap.of([indentWithTab, { key: 'Mod-s', preventDefault: true, run: () => (void saveFile(), true) }]),
         languageFor(path),
-        themeCompartment.of(ui.dark ? oneDark : []),
+        themeCompartment.of(hostEditorTheme(ui.dark)),
         EditorView.lineWrapping,
         EditorView.updateListener.of((u) => {
           if (u.docChanged && !ui.editorDirty) {
@@ -1619,6 +1643,7 @@ async function checkout(versionId?: string) {
   if (d.work?.dirty) {
     if (!(await confirmDialog('Replace your working copy?', 'Your unpublished changes will be lost.', 'Replace', true))) return;
     force = true;
+    kindView?.cancel();
   }
   try {
     await svc('POST', `/artifacts/${aid()}/checkout`, { ...(versionId ? { versionId } : {}), force });
@@ -1632,6 +1657,7 @@ async function checkout(versionId?: string) {
 
 async function discard() {
   if (!(await confirmDialog('Discard unpublished changes?', 'The working copy goes back to the version it was made from. This can’t be undone.', 'Discard', true))) return;
+  kindView?.cancel();
   try {
     await svc('POST', `/artifacts/${aid()}/work/discard`);
     ui.editorDirty = false;
@@ -1644,6 +1670,7 @@ async function discard() {
 async function publish() {
   if (ui.editorDirty && !(await confirmDialog('Publish without unsaved edits?', `${ui.openFile} has edits you haven’t saved; they won’t be included.`, 'Publish anyway'))) return;
   try {
+    await kindView?.flush();
     const r = await svc('POST', `/artifacts/${aid()}/publish`);
     toastOk(`Published version ${r.version.number}`);
     await refreshDetails();
@@ -2160,11 +2187,14 @@ async function forgetChat() {
 }
 
 let lastItemsSig = '';
+let pollGen = 0;
 async function pollChat(initial = false) {
   if (chatTimer) clearTimeout(chatTimer);
   chatTimer = null;
   const id = ui.selectedId;
   if (!id) return;
+  // Only the newest poll schedules the next one, so loops never pile up.
+  const gen = ++pollGen;
   try {
     const prev = ui.chat.status;
     const s = await svc<{ sessionId: string | null; status: string | null; reply: string | null; asks: Ask[]; model: string; transcript: boolean }>('GET', `/artifacts/${encodeURIComponent(id)}/chat`);
@@ -2202,6 +2232,8 @@ async function pollChat(initial = false) {
   } catch {
     /* keep polling quietly */
   }
+  if (gen !== pollGen || ui.selectedId !== id) return;
+  kindView?.setAgentBusy?.(ui.chat.status === 'busy');
   const delay = ui.chat.status === 'busy' || ui.chat.sending ? 1500 : ui.chat.status === 'waiting' ? 4000 : 10000;
   chatTimer = window.setTimeout(() => void pollChat(), delay);
 }

@@ -196,8 +196,11 @@ export function openMenu(anchor: HTMLElement, items: MenuItem[], align: 'left' |
   };
   const onKey = (e: KeyboardEvent) => {
     if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
       menu.remove();
       cleanup();
+      anchor.focus?.();
     }
   };
   const cleanup = () => {

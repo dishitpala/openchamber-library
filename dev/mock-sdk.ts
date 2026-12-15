@@ -11,15 +11,16 @@ const mode = (params.get('mode') ?? 'dark') as 'dark' | 'light';
 const empty = params.has('empty');
 const unconfigured = params.has('unconfigured');
 
+// Mirrors themes/claude-desktop-dark.json as the host would hand it over.
 const dark = {
-  background: '#151313', elevated: '#1c1a19', foreground: '#e8e4df', muted: '#9a948d', subtle: '#6e6862', border: '#2e2a28',
-  hover: '#24211f', selection: '#3a3431', focus: '#d0a15a', primary: '#d0a15a', mutedSurface: '#191716', elevatedForeground: '#e8e4df',
-  active: '#2a2624', selectionForeground: '#fff', primaryForeground: '#1a1410', primaryText: '#e2b878', successText: '#8fc98a',
-  warningText: '#e5b567', errorText: '#ef8a80', infoText: '#86b5e8', success: '#5a9e55', warning: '#c9952e', error: '#d0584d', info: '#4f87c4',
-  font: 'Inter, "IBM Plex Sans", system-ui, sans-serif', fontSize: '0.875rem', mono: '"JetBrains Mono", "IBM Plex Mono", ui-monospace, monospace', radius: '8px',
+  background: '#1f1f1e', elevated: '#2a2a28', foreground: '#f5f4ef', muted: '#97958c', subtle: '#262624', border: '#33322f',
+  hover: '#2a2a28', selection: '#3a3936', focus: '#d97757', primary: '#d97757', mutedSurface: '#191918', elevatedForeground: '#f5f4ef',
+  active: '#30302d', selectionForeground: '#fff', primaryForeground: '#ffffff', primaryText: '#e08a6d', successText: '#7fb069',
+  warningText: '#d4a03a', errorText: '#e5604f', infoText: '#6aa6e8', success: '#7fb069', warning: '#d4a03a', error: '#e5604f', info: '#3886e5',
+  font: 'Inter, system-ui, sans-serif', fontSize: '0.875rem', mono: '"JetBrains Mono", ui-monospace, monospace', radius: '8px',
 };
 const light = {
-  ...dark, background: '#fbfaf8', elevated: '#ffffff', foreground: '#1f1b18', muted: '#6f6862', subtle: '#9b948d', border: '#e6e1dc', hover: '#f1eeea',
+  ...dark, background: '#fbfaf8', elevated: '#ffffff', foreground: '#1f1b18', muted: '#6f6862', subtle: '#f1efea', border: '#e6e1dc', hover: '#f1eeea',
   selection: '#efe3cf', mutedSurface: '#f5f2ee', elevatedForeground: '#1f1b18', active: '#ebe6e0', primary: '#a8742a', primaryText: '#8a5c1c',
   primaryForeground: '#fff', successText: '#2f7a2b', warningText: '#946200', errorText: '#b33a30', infoText: '#2b65a3', focus: '#a8742a',
 };
@@ -155,7 +156,7 @@ function route(method: string, path: string, query: Record<string, string>, body
   if (b === 'comments' && c) return { replies: [{ id: 'r1', body: 'Agreed — will add Jan 15 / Feb 1 / Mar 3.', createdAt: iso(20), author: { displayName: 'Agent' } }] };
   if (b === 'chat' && c === 'messages') return { items: transcriptFor[a.id] ?? [] };
   if (b === 'chat' && c === 'answer') return { answered: true };
-  if (b === 'chat' && transcriptFor[a.id]) return method === 'GET' ? { sessionId: `ses_${a.id}`, status: askList.length ? 'waiting' : 'idle', reply: null, asks: askList, model: 'llamacpp/qwen4-35b-a3b', transcript: true } : { sessionId: `ses_${a.id}`, started: false };
+  if (b === 'chat' && transcriptFor[a.id]) return method === 'GET' ? { sessionId: `ses_${a.id}`, status: askList.length ? 'waiting' : params.has('busy') ? 'busy' : 'idle', reply: null, asks: askList, model: 'llamacpp/qwen4-35b-a3b', transcript: true } : { sessionId: `ses_${a.id}`, started: false };
   if (b === 'chat') return method === 'GET' ? { sessionId: chats[a.id] ? `ses_${a.id}` : null, ...(chats[a.id] ?? { status: null, reply: null }), asks: [], model: '', transcript: false } : { sessionId: `ses_${a.id}`, started: false };
   return {};
 }

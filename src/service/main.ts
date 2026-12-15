@@ -44,9 +44,18 @@ const defaultConfig = (): Config => ({
 });
 
 async function readJson<T>(file: string, fallback: T): Promise<T> {
+  let text: string;
   try {
-    return { ...fallback, ...JSON.parse(await readFile(file, 'utf8')) };
+    text = await readFile(file, 'utf8');
   } catch {
+    return fallback; // not there yet
+  }
+  try {
+    return { ...fallback, ...JSON.parse(text) };
+  } catch {
+    // Unreadable: keep a copy so the next save doesn't erase what was there.
+    await writeFile(`${file}.corrupt-${Date.now()}`, text).catch(() => {});
+    console.error(`[library] ${file} could not be read; a copy was kept next to it.`);
     return fallback;
   }
 }
@@ -161,7 +170,9 @@ function requireConfigured() {
 async function api(method: string, path: string, init: { json?: unknown; body?: Uint8Array; headers?: Record<string, string>; raw?: boolean } = {}) {
   requireConfigured();
   const url = path.startsWith('http') ? path : new URL(path, config.serverUrl).toString();
-  const headers: Record<string, string> = { authorization: `Bearer ${config.apiKey}`, accept: 'application/json', ...init.headers };
+  // The API key goes only to the Artifact Server itself, never to upload URLs on another origin.
+  const sameOrigin = new URL(url).origin === new URL(config.serverUrl).origin;
+  const headers: Record<string, string> = { ...(sameOrigin ? { authorization: `Bearer ${config.apiKey}` } : {}), accept: 'application/json', ...init.headers };
   let body: BodyInit | undefined;
   if (init.json !== undefined) {
     headers['content-type'] = 'application/json';
@@ -295,16 +306,24 @@ async function checkout(artifactId: string, opts: { versionId?: string; force?: 
     }
   }
   const dir = existing?.dir ?? join(expandHome(config.workspaceDir), `${slugify(artifact.name)}-${artifactId.replace(/^art_/, '').slice(0, 8)}`);
-  await rm(dir, { recursive: true, force: true });
-  await mkdir(dir, { recursive: true });
+  // Download next to the folder first, so a failed download leaves the old copy in place.
+  const staging = `${dir}.download-${randomBytes(3).toString('hex')}`;
+  await mkdir(staging, { recursive: true });
   const baseFiles: Record<string, string> = {};
-  for (const entry of manifest.entries as { path: string; sha256: string }[]) {
-    const bytes = await fetchVersionFile(artifactId, versionId, entry.path);
-    const full = safeJoin(dir, entry.path);
-    await mkdir(dirname(full), { recursive: true });
-    await writeFile(full, bytes);
-    baseFiles[entry.path] = sha256(bytes);
+  try {
+    for (const entry of manifest.entries as { path: string; sha256: string }[]) {
+      const bytes = await fetchVersionFile(artifactId, versionId, entry.path);
+      const full = safeJoin(staging, entry.path);
+      await mkdir(dirname(full), { recursive: true });
+      await writeFile(full, bytes);
+      baseFiles[entry.path] = sha256(bytes);
+    }
+  } catch (error) {
+    await rm(staging, { recursive: true, force: true }).catch(() => {});
+    throw error;
   }
+  await rm(dir, { recursive: true, force: true });
+  await rename(staging, dir);
   state.works[artifactId] = {
     dir,
     name: artifact.name,
@@ -420,6 +439,22 @@ function chatContext(artifactId: string, work: WorkCopy, reviewUrl: string | und
     .join('\n');
 }
 
+// ---------------------------------------------------------------- sidebar marks on the Library's chats
+
+async function markChat(artifactId: string) {
+  const sessionId = state.chats[artifactId];
+  if (!sessionId) return;
+  const name = state.meta?.[artifactId]?.name || state.works[artifactId]?.name || 'artifact';
+  let url: string | undefined;
+  try { url = new URL(`/artifacts/${enc(artifactId)}`, config.serverUrl).toString(); } catch {}
+  await host.setMark({ sessionId }, { icon: 'book-open', tone: 'info', text: `Chat about “${name}”`.slice(0, 200), ...(url?.startsWith('https://') ? { url } : {}) }).catch(() => {});
+}
+
+async function markAllChats() {
+  // Marks live as long as this process; set them again on start (newest 150, under the 200 cap).
+  for (const id of Object.keys(state.chats).slice(-150)) await markChat(id);
+}
+
 async function startChat(artifactId: string, text: string, model: string, projectId?: string, earlier?: string) {
   const work = workOf(artifactId);
   let reviewUrl: string | undefined;
@@ -444,6 +479,7 @@ async function startChat(artifactId: string, text: string, model: string, projec
   state.chats[artifactId] = started.sessionId;
   (state.chatModels ??= {})[artifactId] = model;
   await saveState();
+  void markChat(artifactId);
   return { sessionId: started.sessionId, started: true, switched: Boolean(earlier) };
 }
 
@@ -456,12 +492,16 @@ async function sendChat(artifactId: string, text: string, projectId?: string, mo
     // A session's model is fixed by how it was started; another model needs a new session.
     if (model !== undefined && model !== '' && model !== current) {
       const earlier = canReadOpenCode() ? carryOver(await transcript(existing).catch(() => [])) : '';
+      // Don't leave two agents editing the same folder.
+      await host.sessions.stop(existing).catch(() => {});
       clearAsks(existing);
+      void host.setMark({ sessionId: existing }, null).catch(() => {});
       return startChat(artifactId, text, model, projectId, earlier || ' ');
     }
     try {
       await host.sessions.send(existing, text);
-      clearAsks(existing);
+      // A send closes forms and pages the agent waits on; permission requests stay open.
+      clearAsks(existing, ['form', 'page']);
       return { sessionId: existing, started: false, switched: false };
     } catch (error) {
       // The session may have been deleted; start a new one below.
@@ -479,7 +519,7 @@ async function chatStatus(artifactId: string) {
     sessionModel(sessionId),
   ]);
   // Answered in the app or on another device: nothing waits any more.
-  if (status !== 'waiting') clearAsks(sessionId);
+  if (status === 'idle') clearAsks(sessionId);
   const reply = canReadOpenCode() ? null : await host.sessions.lastReply(sessionId).then((r) => r.reply).catch(() => null);
   return { sessionId, status, reply, asks: asksFor(sessionId), model: model || state.chatModels?.[artifactId] || '', transcript: canReadOpenCode() };
 }
@@ -610,7 +650,12 @@ async function route(ctx: Ctx): Promise<unknown> {
     if (method === 'PUT') {
       const body = await ctx.json();
       if (typeof body.serverUrl === 'string' && body.serverUrl.trim()) {
-        const u = new URL(body.serverUrl.trim());
+        let u: URL;
+        try {
+          u = new URL(body.serverUrl.trim());
+        } catch {
+          throw new HttpError(400, 'That is not a valid URL.');
+        }
         if (u.protocol !== 'https:' && u.hostname !== '127.0.0.1' && u.hostname !== 'localhost') {
           throw new HttpError(400, 'The server URL must use https.');
         }
@@ -649,6 +694,7 @@ async function route(ctx: Ctx): Promise<unknown> {
   if (a === 'session-events' && method === 'POST') {
     const known = new Set(Object.values(state.chats));
     const out = onSessionEvent((await ctx.body()).toString('utf8'), (sid) => known.has(sid));
+    if (!out.result.ok) throw new HttpError(400, out.result.error);
     if (out.sessionId) {
       const artifactId = Object.keys(state.chats).find((k) => state.chats[k] === out.sessionId);
       void host.emit('chat', { artifactId: artifactId ?? null }).catch(() => {});
@@ -703,6 +749,7 @@ async function route(ctx: Ctx): Promise<unknown> {
     for (const key of ['pinned', 'archived'] as const) if (typeof body[key] === 'boolean') next[key] = body[key];
     if (typeof body.name === 'string') next.name = body.name.trim().slice(0, 200) || undefined;
     if (next.name && state.works[artifactId]) state.works[artifactId].name = next.name;
+    if (typeof body.name === 'string') setTimeout(() => void markChat(artifactId));
     if (body.opened) next.openedAt = Date.now();
     (state.meta ??= {})[artifactId] = next;
     await saveState();
@@ -804,8 +851,13 @@ async function route(ctx: Ctx): Promise<unknown> {
       return sendChat(artifactId, body.text.trim(), body.projectId, typeof body.model === 'string' ? body.model : undefined);
     }
     if (method === 'DELETE') {
-      if (state.chats[artifactId]) clearAsks(state.chats[artifactId]);
+      if (state.chats[artifactId]) {
+        clearAsks(state.chats[artifactId]);
+        void host.setMark({ sessionId: state.chats[artifactId] }, null).catch(() => {});
+      }
       delete state.chats[artifactId];
+      delete state.chatModels?.[artifactId];
+      delete state.chatModels?.[artifactId];
       await saveState();
       return { forgotten: true };
     }
@@ -832,7 +884,11 @@ const server = createServer(async (req, res) => {
     body,
     json: async () => {
       const raw = (await body()).toString('utf8');
-      return raw ? JSON.parse(raw) : {};
+      try {
+        return raw ? JSON.parse(raw) : {};
+      } catch {
+        throw new HttpError(400, 'The request body is not valid JSON.', 'BAD_JSON');
+      }
     },
   };
   try {
@@ -847,6 +903,7 @@ const server = createServer(async (req, res) => {
 await mkdir(DATA_DIR, { recursive: true });
 await loadAll();
 void autoInstallTheme();
+void markAllChats();
 server.listen(PORT, '127.0.0.1');
 const shutdown = () => {
   server.close();

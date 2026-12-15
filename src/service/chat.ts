@@ -62,12 +62,14 @@ export async function transcript(sessionId: string): Promise<ChatItem[]> {
   const items: ChatItem[] = [];
   let cursor: string | undefined;
   const raw: any[] = [];
-  for (let page = 0; page < 5; page++) {
-    const r = await ocGet(`/api/session/${encodeURIComponent(sessionId)}/message`, { limit: '200', order: 'asc', ...(cursor ? { cursor } : {}) });
+  // Newest first, so a long conversation still shows its latest turns; at most 400 messages.
+  for (let page = 0; page < 2; page++) {
+    const r = await ocGet(`/api/session/${encodeURIComponent(sessionId)}/message`, { limit: '200', order: 'desc', ...(cursor ? { cursor } : {}) });
     raw.push(...(r?.data ?? []));
     cursor = r?.cursor?.next;
     if (!cursor || !(r?.data ?? []).length) break;
   }
+  raw.reverse();
   for (const m of raw) {
     const at = ms(m.time?.created);
     if (m.type === 'user') {
@@ -111,8 +113,29 @@ export function carryOver(items: ChatItem[], max = 8) {
 
 export type ModelOption = { value: string; label: string; provider: string; source: 'config' | 'recent' };
 
-function stripJsonc(text: string) {
-  return text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:"'])\/\/.*$/gm, '$1').replace(/,(\s*[}\]])/g, '$1');
+/** JSONC to JSON: drops comments and trailing commas, leaving string contents alone. */
+export function stripJsonc(text: string) {
+  let out = '';
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === '"') {
+      let j = i + 1;
+      while (j < text.length && text[j] !== '"') j += text[j] === '\\' ? 2 : 1;
+      out += text.slice(i, j + 1);
+      i = j;
+    } else if (c === '/' && text[i + 1] === '/') {
+      while (i < text.length && text[i] !== '\n') i++;
+      out += '\n';
+    } else if (c === '/' && text[i + 1] === '*') {
+      const end = text.indexOf('*/', i + 2);
+      i = end < 0 ? text.length : end + 1;
+    } else if (c === ',') {
+      let j = i + 1;
+      while (j < text.length && /\s/.test(text[j])) j++;
+      if (text[j] !== '}' && text[j] !== ']') out += c;
+    } else out += c;
+  }
+  return out;
 }
 
 async function readOpenCodeConfig(): Promise<any> {
@@ -167,7 +190,11 @@ export type Ask =
 const asks = new Map<string, Ask[]>(); // sessionId -> open asks
 
 export const asksFor = (sessionId: string) => asks.get(sessionId) ?? [];
-export const clearAsks = (sessionId: string) => asks.delete(sessionId);
+export function clearAsks(sessionId: string, kinds?: Ask['kind'][]) {
+  if (!kinds) { asks.delete(sessionId); return; }
+  const left = asksFor(sessionId).filter((a) => !kinds.includes(a.kind));
+  if (left.length) asks.set(sessionId, left); else asks.delete(sessionId);
+}
 export function dropAsk(sessionId: string, id: string) {
   const left = asksFor(sessionId).filter((a) => (a.kind === 'permission' ? a.requestId : a.id) !== id);
   if (left.length) asks.set(sessionId, left); else asks.delete(sessionId);

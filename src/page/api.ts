@@ -41,7 +41,16 @@ export async function svcPutBytes(path: string, bytes: Uint8Array, query?: Recor
   if (res.status >= 400) throw new ServiceError(res.status, `Could not save (${res.status})`);
 }
 
-export const errText = (e: unknown) => (e instanceof HostRequestError ? `${e.code}: ${e.message}` : e instanceof Error ? e.message : String(e));
+export function errText(e: unknown) {
+  if (e instanceof HostRequestError) {
+    if (e.code === 'HOST_TIMEOUT') return 'This is taking longer than expected. It may still finish; the page refreshes when it does.';
+    if (e.code === 'NOT_GRANTED' || e.code === 'NO_SERVICE') return 'The Library service is not allowed to run. Approve it in Settings → Extensions → Library.';
+    if (e.code === 'DISCONNECTED' || e.code === 'HOST_UNAVAILABLE') return 'Lost the connection to OpenChamber. Try again in a moment.';
+    return e.message;
+  }
+  if (e instanceof ServiceError && e.status === 429) return 'The agent message limit was reached (60 messages an hour for extensions). Try again later, or continue in OpenChamber.';
+  return e instanceof Error ? e.message : String(e);
+}
 export const toastError = (e: unknown) => void host.toast({ kind: 'error', message: errText(e).slice(0, 480) });
 export const toastOk = (message: string) => void host.toast({ kind: 'success', message });
 

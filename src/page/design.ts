@@ -13,7 +13,7 @@ type Sel = {
 };
 type Layer = { selector: string; label: string; depth: number; artboard: boolean };
 type Var = { name: string; value: string };
-type Edit = { kind: 'style'; selector: string; prop: string; value: string } | { kind: 'text'; selector: string; text: string } | { kind: 'var'; name: string; value: string };
+type Edit = { kind: 'style'; selector: string; tag?: string; prop: string; value: string } | { kind: 'text'; selector: string; tag?: string; text: string } | { kind: 'var'; name: string; value: string };
 
 // ------------------------------------------------------------------ runs inside the canvas frame (self-contained)
 
@@ -230,7 +230,7 @@ export function designScript(file: string, dark = false) {
       el.contentEditable = 'false';
       el.removeAttribute('contenteditable');
       if (commit) {
-        post({ type: 'oc-d-text', selector: selectorOf(el), text: el.textContent ?? '' });
+        post({ type: 'oc-d-text', selector: selectorOf(el), tag: el.tagName.toLowerCase(), text: el.textContent ?? '' });
         select(el);
       }
     };
@@ -445,7 +445,7 @@ export function mountDesign(root: HTMLElement, ctx: ViewCtx): MountedView {
       case 'oc-d-select': sel = d.sel; if (sel && !d.keep && panelTab !== 'props' && panelOpen) panelTab = 'props'; drawPanel(); break;
       case 'oc-d-tree': layers = d.layers ?? []; if (panelTab === 'layers') drawPanel(); break;
       case 'oc-d-vars': vars = d.vars ?? []; if (panelTab === 'tweaks') drawPanel(); break;
-      case 'oc-d-text': queue({ kind: 'text', selector: String(d.selector), text: String(d.text) }); post({ type: 'oc-d-refresh' }); break;
+      case 'oc-d-text': queue({ kind: 'text', selector: String(d.selector), tag: d.tag ? String(d.tag) : undefined, text: String(d.text) }); post({ type: 'oc-d-refresh' }); break;
       case 'oc-d-wheel': {
         const unit = d.mode === 1 ? 16 : 1;
         const vx = tx + Number(d.x) * z, vy = ty + Number(d.y) * z;
@@ -486,6 +486,7 @@ export function mountDesign(root: HTMLElement, ctx: ViewCtx): MountedView {
     if (t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement || t instanceof HTMLSelectElement || t.isContentEditable) return;
     if (!root.isConnected || document.querySelector('.modal-overlay')) return;
     if ((e.metaKey || e.ctrlKey) && e.key === '\\') { e.preventDefault(); togglePanel(); return; }
+    if (e.key === 'Escape' && (mode !== 'select' || sel)) { e.preventDefault(); e.stopPropagation(); onKey('Escape', false, false); if (mode !== 'select') setMode('select'); return; }
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     if (['v', 'V', 'c', 'h', 'G', '0', '+', '=', '-', ' '].includes(e.key)) { e.preventDefault(); e.stopPropagation(); onKey(e.key, e.shiftKey, false); }
   };
@@ -534,13 +535,17 @@ export function mountDesign(root: HTMLElement, ctx: ViewCtx): MountedView {
   function styleInput(prop: string, value: string, kind: 'px' | 'text' | 'color' | 'select', opts?: string[]) {
     if (!sel) return h('span');
     const selector = sel.selector;
-    const set = (v: string) => { post({ type: 'oc-d-style', selector, prop, value: v }); queue({ kind: 'style', selector, prop, value: v }); };
+    const tag = sel.tag;
+    const set = (v: string) => { post({ type: 'oc-d-style', selector, prop, value: v }); queue({ kind: 'style', selector, tag, prop, value: v }); };
     if (kind === 'color') {
       const none = parseColor(value)?.[3] === 0;
       const text = h('input', { class: 'input pf-hex', value: none ? '' : hex(value), placeholder: 'None', spellcheck: 'false' }) as HTMLInputElement;
-      const pick = h('input', { type: 'color', class: 'pf-swatch', value: hex(value) }) as HTMLInputElement;
-      pick.addEventListener('input', () => { text.value = pick.value; set(pick.value); });
-      text.addEventListener('change', () => { if (isColor(text.value)) { pick.value = hex(text.value); set(text.value); } });
+      const pick = h('input', { type: 'color', class: `pf-swatch ${none ? 'none' : ''}`, value: none ? '#ffffff' : hex(value), title: none ? 'No fill' : undefined }) as HTMLInputElement;
+      pick.addEventListener('input', () => { pick.classList.remove('none'); text.value = pick.value; set(pick.value); });
+      text.addEventListener('change', () => {
+        if (!text.value.trim()) { pick.classList.add('none'); set('transparent'); }
+        else if (isColor(text.value)) { pick.classList.remove('none'); pick.value = hex(text.value); set(text.value); }
+      });
       return h('div', { class: 'pf-color' }, pick, text);
     }
     if (kind === 'select') {
@@ -548,7 +553,8 @@ export function mountDesign(root: HTMLElement, ctx: ViewCtx): MountedView {
       s.addEventListener('change', () => set(s.value));
       return s;
     }
-    const input = h('input', { class: 'input', value: kind === 'px' ? value.replace(/px$/, '') : value, spellcheck: 'false' }) as HTMLInputElement;
+    const shown = kind === 'px' ? value.replace(/px$/, '').replace(/^(-?\d+\.\d)\d+$/, '$1') : value.replace(/(\d+\.\d)\d+px/g, '$1px');
+    const input = h('input', { class: 'input', value: shown, spellcheck: 'false' }) as HTMLInputElement;
     input.addEventListener('change', () => { const v = input.value.trim(); set(kind === 'px' && /^-?[\d.]+$/.test(v) ? `${v}px` : v); });
     input.addEventListener('keydown', (e) => {
       if (kind !== 'px' || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return;
@@ -615,7 +621,8 @@ export function mountDesign(root: HTMLElement, ctx: ViewCtx): MountedView {
   function textField() {
     const ta = h('textarea', { class: 'input', rows: 2, text: sel!.text ?? '' }) as HTMLTextAreaElement;
     const selector = sel!.selector;
-    ta.addEventListener('input', () => { post({ type: 'oc-d-text', selector, text: ta.value }); queue({ kind: 'text', selector, text: ta.value }); });
+    const tag = sel!.tag;
+    ta.addEventListener('input', () => { post({ type: 'oc-d-text', selector, text: ta.value }); queue({ kind: 'text', selector, tag, text: ta.value }); });
     return ta;
   }
 
@@ -705,13 +712,17 @@ export function mountDesign(root: HTMLElement, ctx: ViewCtx): MountedView {
       const domEdits = edits.filter((e) => e.kind !== 'var');
       if (domEdits.length) {
         const doc = new DOMParser().parseFromString(text, 'text/html');
+        let missed = 0;
         for (const e of domEdits) {
           let el: HTMLElement | null = null;
           try { el = doc.querySelector((e as { selector: string }).selector); } catch {}
-          if (!el) continue;
+          // The page's own scripts can reorder elements; skip rather than edit the wrong one.
+          const tag = (e as { tag?: string }).tag;
+          if (!el || (tag && el.tagName.toLowerCase() !== tag)) { missed++; continue; }
           if (e.kind === 'style') el.style.setProperty(e.prop, e.value);
           else if (e.kind === 'text') el.textContent = e.text;
         }
+        if (missed) toastError(new Error(`${missed} change${missed === 1 ? '' : 's'} could not be matched to the file (the page builds that part with a script). Ask the agent to make ${missed === 1 ? 'it' : 'them'} instead.`));
         text = '<!doctype html>\n' + doc.documentElement.outerHTML + '\n';
       }
       for (const e of edits) {
@@ -751,6 +762,10 @@ export function mountDesign(root: HTMLElement, ctx: ViewCtx): MountedView {
 
   return {
     flush,
+    cancel() {
+      clearTimeout(saveTimer);
+      pending = [];
+    },
     destroy() {
       destroyed = true;
       if (pending.length) void flush();

@@ -76,6 +76,17 @@ const scenarios = {
   'dark-rename-header': { q: 'mode=dark', w: 1440, h: 900, id: 'art_8', act: async (page) => { await page.click('.hdr-title-input'); await page.keyboard.down('Control'); await page.keyboard.press('a'); await page.keyboard.up('Control'); await page.keyboard.type('Pocket 2.0 brief — v2'); } },
   'dark-rename-row': { q: 'mode=dark', w: 1440, h: 900, home: true, act: async (page) => { await page.hover('.lib-row[data-id="art_8"]'); await page.click('.lib-row[data-id="art_8"] .row-more'); await page.evaluate(() => [...document.querySelectorAll('.menu-item')].find((b) => b.textContent.includes('Rename'))?.click()); await page.keyboard.type('Brief'); } },
   'dark-rename-tab': { q: 'mode=dark', w: 1440, h: 900, id: 'art_8', act: async (page) => { await page.click('button[title="Add tab"]'); } },
+  'dark-doc-busy': { q: 'mode=dark&busy', w: 1440, h: 900, id: 'art_8' },
+  'check-menu-esc': { q: 'mode=dark', w: 1440, h: 900, act: async (page) => {
+    await page.click('button[title="More"]'); await page.keyboard.press('Escape'); await new Promise((r) => setTimeout(r, 200));
+    const r = await page.evaluate(() => ({ menuOpen: !!document.querySelector('.menu'), stillOnArtifact: !!document.querySelector('.hdr') }));
+    console.log('menu-esc', JSON.stringify(r));
+  } },
+  'check-design-esc': { q: 'mode=dark', w: 1440, h: 900, id: 'art_2', act: async (page) => {
+    await new Promise((r) => setTimeout(r, 500)); await page.keyboard.press('c'); await page.keyboard.press('Escape'); await new Promise((r) => setTimeout(r, 200));
+    const r = await page.evaluate(() => ({ stillOnArtifact: !!document.querySelector('.hdr'), selectTool: document.querySelector('.cv-bar .seg button.on')?.getAttribute('title') }));
+    console.log('design-esc', JSON.stringify(r));
+  } },
   'dark-narrow': { q: 'mode=dark', w: 980, h: 760 },
   'dark-empty': { q: 'mode=dark&empty', w: 1280, h: 800 },
   'dark-setup': { q: 'mode=dark&unconfigured', w: 1280, h: 800 },

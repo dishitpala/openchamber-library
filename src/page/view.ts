@@ -12,6 +12,8 @@ export type ViewCtx = {
   name: string;
   dark: boolean;
   hasWork(): boolean;
+  /** True while the agent is working on this artifact. */
+  agentBusy(): boolean;
   entryPath(): string;
   /** Read from the working copy when there is one, else from the current version. */
   read(path: string): Promise<Uint8Array>;
@@ -32,4 +34,12 @@ export type ViewCtx = {
   openUrl(url: string): void;
 };
 
-export type MountedView = { destroy(): void; flush(): Promise<void> };
+export type MountedView = {
+  destroy(): void;
+  /** Save pending edits now. */
+  flush(): Promise<void>;
+  /** Drop pending edits without saving (before a discard). */
+  cancel(): void;
+  /** The agent started or stopped editing this artifact. */
+  setAgentBusy?(busy: boolean): void;
+};
