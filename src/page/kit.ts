@@ -309,3 +309,35 @@ export function initials(name: string) {
   const words = name.replace(/[^\p{L}\p{N}\s]/gu, ' ').trim().split(/\s+/).filter(Boolean);
   return ((words[0]?.[0] ?? '?') + (words[1]?.[0] ?? '')).toUpperCase();
 }
+
+// ------------------------------------------------------------------ edit a name in place
+
+/** An input that looks like text. Enter or leaving it saves; Escape puts the old name back. */
+export function nameInput(value: string, onCommit: (next: string) => void | Promise<void>, opts: { class?: string; label?: string; placeholder?: string } = {}) {
+  let committed = value;
+  const input = h('input', { class: `name-input ${opts.class ?? ''}`, value, spellcheck: 'false', 'aria-label': opts.label ?? 'Name', placeholder: opts.placeholder ?? 'Untitled', title: 'Click to rename' }) as HTMLInputElement;
+  let cancelled = false;
+  input.addEventListener('keydown', (e) => {
+    e.stopPropagation();
+    if (e.key === 'Enter') { e.preventDefault(); input.blur(); }
+    else if (e.key === 'Escape') { e.preventDefault(); cancelled = true; input.value = committed; input.blur(); }
+  });
+  for (const t of ['click', 'mousedown', 'dblclick']) input.addEventListener(t, (e) => e.stopPropagation());
+  input.addEventListener('blur', () => {
+    const next = input.value.trim();
+    if (cancelled || !next || next === committed) { input.value = committed; cancelled = false; return; }
+    committed = next;
+    input.value = next;
+    void onCommit(next);
+  });
+  return input;
+}
+
+/** Swap a piece of text for a name input until the edit ends. */
+export function editInPlace(target: HTMLElement, value: string, onCommit: (next: string) => void | Promise<void>) {
+  const input = nameInput(value, onCommit, { class: 'inline' });
+  input.addEventListener('blur', () => setTimeout(() => input.replaceWith(target)), { once: false });
+  target.replaceWith(input);
+  input.focus();
+  input.select();
+}

@@ -1,7 +1,7 @@
 // Doc editor: a rich-text page with doc tabs, a floating format toolbar,
 // comments on selected text (with "Send to agent"), and autosave to the working copy.
 // File format: <main data-oc-doc> with one <section data-tab="Name"> per tab (see service/templates.ts).
-import { h, fill, icon, iconButton, openMenu, textDialog, confirmDialog, timeAgo, hueOf, initials } from './kit';
+import { h, fill, icon, iconButton, openMenu, textDialog, confirmDialog, timeAgo, hueOf, initials, editInPlace } from './kit';
 import { toastError } from './api';
 import { DOC_STYLE } from '../service/templates';
 import type { MountedView, Thread, ViewCtx } from './view';
@@ -240,22 +240,24 @@ export function mountDoc(root: HTMLElement, ctx: ViewCtx): MountedView {
     drawConvertNotice();
   }
 
-  async function addTab() {
-    const name = await textDialog('New tab', { label: 'Name', placeholder: 'e.g. Appendix', confirmLabel: 'Add' });
-    if (!name) return;
+  function addTab() {
     syncActive();
-    tabs.push({ name, html: `<h1>${name.replace(/</g, '&lt;')}</h1><p><br></p>` });
+    tabs.push({ name: 'Untitled tab', html: '<p><br></p>' });
     showTab(tabs.length - 1);
     queueSave(true);
+    requestAnimationFrame(() => renameTab(tabs.length - 1));
   }
 
-  async function renameTab(i: number) {
-    const name = await textDialog('Rename tab', { label: 'Name', value: tabs[i].name, confirmLabel: 'Rename' });
-    if (!name) return;
-    tabs[i].name = name;
-    drawRail();
-    drawBar();
-    queueSave(true);
+  function renameTab(i: number) {
+    const label = rail.querySelectorAll('.rail-item')[i]?.querySelector('.ellipsis') as HTMLElement | null;
+    if (!label) return;
+    editInPlace(label, tabs[i].name, (next) => {
+      if (tabs.some((t, j) => j !== i && t.name === next)) { toastError(new Error('Another tab already has that name.')); return; }
+      tabs[i].name = next;
+      drawRail();
+      drawBar();
+      queueSave(true);
+    });
   }
 
   function moveTab(i: number, d: number) {

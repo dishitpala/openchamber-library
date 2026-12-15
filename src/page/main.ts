@@ -17,7 +17,7 @@ import { mountDesign } from './design';
 import { openShareDialog, saveExport, saveZip, slug, htmlToMarkdown, htmlToText, htmlToWord, type AccessSetting } from './share';
 import type { MountedView, ViewCtx, Thread, Reply } from './view';
 import { DOC_STYLE } from '../service/templates';
-import { h, fill, icon, iconButton, confirmDialog, textDialog, openMenu, markdown, timeAgo, hueOf, initials, type Child, type MenuItem } from './kit';
+import { h, fill, icon, iconButton, confirmDialog, textDialog, openMenu, markdown, timeAgo, hueOf, initials, nameInput, editInPlace, type Child, type MenuItem } from './kit';
 
 // ================================================================== types
 
@@ -469,13 +469,23 @@ async function deleteArtifacts(ids: string[]) {
   else renderGallery();
 }
 
-async function renameArtifact(id: string) {
+async function commitName(id: string, name: string) {
+  await setMeta(id, { name }, false);
+  if (ui.view === 'home') renderGallery();
+}
+
+/** Rename in place: the header title on the artifact's page, the row's title in the Library. */
+function renameArtifact(id: string) {
+  if (ui.view === 'detail' && ui.selectedId === id) {
+    const input = document.querySelector('.hdr-title-input') as HTMLInputElement | null;
+    input?.focus();
+    input?.select();
+    return;
+  }
+  const row = document.querySelector(`.lib-row[data-id="${CSS.escape(id)}"] .lib-title > .ellipsis`) as HTMLElement | null;
   const item = ui.list.find((i) => i.artifact.id === id);
-  const current = item ? nameOf(item.artifact) : ui.details?.artifact.id === id ? nameOf(ui.details.artifact) : '';
-  const name = await textDialog('Rename', { label: 'Name', value: current, hint: 'The new name shows in your Library. The Artifact Server keeps the name it was published with.', confirmLabel: 'Rename' });
-  if (!name || name === current) return;
-  await setMeta(id, { name });
-  if (ui.view === 'detail') { const hd = $('.hdr'); if (hd && ui.details) hd.replaceWith(renderHeader(ui.details)); }
+  if (!row || !item) return;
+  editInPlace(row, nameOf(item.artifact), (next) => commitName(id, next));
 }
 
 let searchTimer: number | undefined;
@@ -782,7 +792,7 @@ function renderMain() {
       : h('div', { class: 'main-skeleton' }, h('div', { class: 'sk line wide' }), h('div', { class: 'sk line' }), h('div', { class: 'sk block' })));
     return;
   }
-  main.replaceChildren(renderHeader(d), h('div', { id: 'content', class: 'content' }));
+  main.replaceChildren(renderHeader(d), h('div', { id: 'tabbar', class: 'tabbar' }, tabsNav(d)), h('div', { id: 'content', class: 'content' }));
   renderTabs();
   renderContent();
 }
@@ -809,15 +819,13 @@ function renderHeader(d: Details) {
       h('button', { class: 'icon-btn', title: 'Back to Library (Esc)', 'aria-label': 'Back to Library', onclick: () => leaveDetail() }, icon('back', 16)),
       kindIcon(d.artifact.tags, 30),
       h('div', { class: 'hdr-text' },
-        h('h1', {},
-          h('button', { class: 'hdr-title', title: 'Rename', onclick: () => renameArtifact(d.artifact.id) }, h('span', { class: 'ellipsis', text: nameOf(d.artifact) }))),
+        h('h1', {}, nameInput(nameOf(d.artifact), (next) => commitName(d.artifact.id, next), { class: 'hdr-title-input', label: 'Artifact name' })),
         h('div', { class: 'hdr-meta' },
           h('span', { text: kind?.one ?? 'Artifact' }),
           h('button', { class: 'meta-link', title: 'Version history', onclick: () => switchTab('versions') }, `v${d.current.version.number}`),
           h('span', { text: `Edited ${timeAgo(d.current.version.createdAt)}` }),
           access ? h('button', { class: 'meta-link', title: `${access.label} — change sharing`, onclick: () => openShare(d.artifact.id) }, icon(access.icon, 11), access.short) : null,
           behind ? h('span', { class: 'meta-warn', title: 'Someone published after your working copy was made' }, `Your copy is from v${work!.baseVersionNumber}`) : null))),
-    h('div', { id: 'tabbar', class: 'hdr-tabs' }, tabsNav(d)),
     h('div', { class: 'hdr-right' },
       state,
       h('div', { class: 'btn-group' },
@@ -862,8 +870,8 @@ function tabsNav(d: Details) {
   const badge = (id: Tab): Child =>
     id === 'code' && changed ? h('span', { class: 'count warn', text: String(changed) })
       : id === 'comments' && openComments ? h('span', { class: 'count', text: String(openComments) }) : null;
-  return h('nav', { class: 'seg tabs-seg', role: 'tablist' }, ...tabsFor(d.artifact.tags).map(([id, label, ic], i) =>
-    h('button', { class: ui.tab === id ? 'on' : '', role: 'tab', title: `${label} (${i + 1})`, 'aria-selected': ui.tab === id ? 'true' : 'false', onclick: () => switchTab(id) }, icon(ic, 14), h('span', { class: 'tab-label', text: label }), badge(id))));
+  return h('nav', { class: 'tabs', role: 'tablist' }, ...tabsFor(d.artifact.tags).map(([id, label, ic], i) =>
+    h('button', { class: `tab ${ui.tab === id ? 'active' : ''}`, role: 'tab', title: `${label} (${i + 1})`, 'aria-selected': ui.tab === id ? 'true' : 'false', onclick: () => switchTab(id) }, icon(ic, 14), h('span', { class: 'tab-label', text: label }), badge(id))));
 }
 
 function renderTabs() {
@@ -1647,16 +1655,9 @@ async function publish() {
 }
 
 async function newArtifact(kind?: Kind) {
-  const name = await textDialog(kind ? ({ doc: 'New doc', slides: 'New slide deck', sheet: 'New sheet', design: 'New design', data: 'New dashboard', whiteboard: 'New whiteboard' } as Record<string, string>)[kind.id] : 'New artifact', {
-    label: 'Name',
-    placeholder: kind ? { doc: 'e.g. Launch brief', slides: 'e.g. Q2 review', sheet: 'e.g. Hiring tracker', design: 'e.g. Settings screen', data: 'e.g. Sales dashboard', whiteboard: 'e.g. Onboarding flow' }[kind.id] : 'e.g. Q2 roadmap',
-    hint: kind ? `${kind.starter} The agent builds it from your first message.` : 'Starts as a single index.html you can edit or ask the agent to build.',
-    confirmLabel: 'Create',
-  });
-  if (!name) return;
+  const name = `Untitled ${kind ? kind.one.toLowerCase() : 'artifact'}`;
   try {
     const r = await svc('POST', '/artifacts/new', { name, tags: kind ? [kind.id] : [] });
-    toastOk(`Created “${r.artifact.name}”`);
     await loadList();
     await select(r.artifact.id);
     if (kind) {
@@ -1664,11 +1665,12 @@ async function newArtifact(kind?: Kind) {
       applyAgentVisibility();
       const input = document.getElementById('chat-input') as HTMLTextAreaElement | null;
       if (input) {
-        input.value = `${kind.prompt}${name}`;
+        input.value = kind.prompt;
         autoGrow(input);
-        input.focus();
       }
     }
+    // Name it right where it shows: the title is selected, ready to type over.
+    requestAnimationFrame(() => renameArtifact(r.artifact.id));
   } catch (e) {
     toastError(e);
   }

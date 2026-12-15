@@ -1184,6 +1184,7 @@ async function route(ctx) {
     const next = { ...metaOf(artifactId) };
     for (const key of ["pinned", "archived"]) if (typeof body[key] === "boolean") next[key] = body[key];
     if (typeof body.name === "string") next.name = body.name.trim().slice(0, 200) || void 0;
+    if (next.name && state.works[artifactId]) state.works[artifactId].name = next.name;
     if (body.opened) next.openedAt = Date.now();
     (state.meta ??= {})[artifactId] = next;
     await saveState();
