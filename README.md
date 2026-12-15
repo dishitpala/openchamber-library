@@ -49,7 +49,7 @@ In OpenChamber, open Settings → Extensions → Add and paste
 this folder. Approve the requested capabilities (sessions, local service,
 session control and answers, session events, transcript, read-only OpenCode access), then open **Your library** from the sidebar pages.
 
-Installing the extension also installs the bundled **Ember Dark** theme
+Installing the extension also installs the bundled **Claude Desktop Dark** theme
 (its service runs in the background for this). Turn it on in Settings → Appearance,
 under the dark theme. If you delete the theme, it stays deleted until a new
 version of the extension ships an updated theme.

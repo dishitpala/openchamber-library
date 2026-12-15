@@ -74,9 +74,9 @@ const saveConfig = () => writeJson(CONFIG_FILE, config, true);
 // The package ships an OpenChamber theme. The page offers to copy it into the
 // server's themes folder; OpenChamber picks it up on its own within seconds.
 
-const THEME_ID = 'ember-dark';
-// Earlier versions installed the same theme under another id; remove that copy (only if it is ours).
-const LEGACY_THEME_IDS = ['claude-desktop-dark'];
+const THEME_ID = 'claude-desktop-dark';
+// Version 0.5–0.7 installed the same theme as "Ember Dark"; remove that copy (only if it is ours).
+const LEGACY_THEME_IDS = ['ember-dark'];
 const PACKAGE_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const THEME_SOURCE = join(PACKAGE_DIR, 'themes', `${THEME_ID}.json`);
 const THEMES_DIR = join(process.env.OPENCHAMBER_DATA_DIR ? resolve(process.env.OPENCHAMBER_DATA_DIR) : join(homedir(), '.config', 'openchamber'), 'themes');

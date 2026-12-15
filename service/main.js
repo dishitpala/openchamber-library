@@ -604,8 +604,8 @@ var loadAll = async () => {
 var metaOf = (id) => (state.meta ??= {})[id] ?? {};
 var saveState = () => writeJson(STATE_FILE, state);
 var saveConfig = () => writeJson(CONFIG_FILE, config, true);
-var THEME_ID = "ember-dark";
-var LEGACY_THEME_IDS = ["claude-desktop-dark"];
+var THEME_ID = "claude-desktop-dark";
+var LEGACY_THEME_IDS = ["ember-dark"];
 var PACKAGE_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 var THEME_SOURCE = join2(PACKAGE_DIR, "themes", `${THEME_ID}.json`);
 var THEMES_DIR = join2(process.env.OPENCHAMBER_DATA_DIR ? resolve(process.env.OPENCHAMBER_DATA_DIR) : join2(homedir2(), ".config", "openchamber"), "themes");

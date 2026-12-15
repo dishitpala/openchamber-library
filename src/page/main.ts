@@ -168,7 +168,7 @@ function renderThemeBanner() {
   slot.replaceChildren(h('div', { class: 'theme-banner' },
     h('div', { class: 'theme-banner-text' },
       h('strong', { text: update ? `A newer ${t.name} theme is available.` : `Use the ${t.name} theme?` }),
-      h('span', { text: update ? ' Update it to get the latest colours.' : ' This extension comes with a warm dark theme for OpenChamber.' })),
+      h('span', { text: update ? ' Update it to get the latest colours.' : ' This extension comes with a theme that makes OpenChamber look like the Claude desktop app.' })),
     h('button', { class: 'btn small primary', disabled: themeBusy, onclick: () => themeAction('/theme') }, update ? 'Update theme' : 'Install theme'),
     !update ? h('button', { class: 'btn small ghost', disabled: themeBusy, onclick: () => themeAction('/theme/dismiss') }, 'No thanks') : null));
 }
