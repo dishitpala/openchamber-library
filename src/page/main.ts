@@ -168,7 +168,7 @@ function renderThemeBanner() {
   slot.replaceChildren(h('div', { class: 'theme-banner' },
     h('div', { class: 'theme-banner-text' },
       h('strong', { text: update ? `A newer ${t.name} theme is available.` : `Use the ${t.name} theme?` }),
-      h('span', { text: update ? ' Update it to get the latest colours.' : ' This extension comes with a theme that makes OpenChamber look like the Claude desktop app.' })),
+      h('span', { text: update ? ' Update it to get the latest colours.' : ' This extension comes with a warm dark theme for OpenChamber.' })),
     h('button', { class: 'btn small primary', disabled: themeBusy, onclick: () => themeAction('/theme') }, update ? 'Update theme' : 'Install theme'),
     !update ? h('button', { class: 'btn small ghost', disabled: themeBusy, onclick: () => themeAction('/theme/dismiss') }, 'No thanks') : null));
 }
@@ -281,9 +281,9 @@ function renderShell() {
   app.className = 'detail';
   app.style.setProperty('--agent-w', `${ui.layout.agent}px`);
   app.replaceChildren(
-    h('main', { id: 'main' }),
+    h('aside', { id: 'agent', 'aria-label': 'Agent' }),
     h('div', { class: 'resizer', 'data-resize': 'agent', id: 'agent-resizer', title: 'Drag to resize' }),
-    h('aside', { id: 'agent' }),
+    h('main', { id: 'main' }),
   );
   renderMain();
   renderAgent();
@@ -663,7 +663,7 @@ function wireResizers() {
       document.body.classList.add('resizing');
       const move = (ev: PointerEvent) => {
         const dx = ev.clientX - startX;
-        const v = which === 'sidebar' ? Math.min(420, Math.max(220, start + dx)) : Math.min(640, Math.max(300, start - dx));
+        const v = which === 'sidebar' ? Math.min(420, Math.max(220, start + dx)) : Math.min(560, Math.max(280, start + dx));
         ui.layout[which] = v;
         document.getElementById('app')!.style.setProperty(which === 'sidebar' ? '--sidebar-w' : '--agent-w', `${v}px`);
       };
@@ -683,8 +683,7 @@ function applyAgentVisibility() {
   const app = document.getElementById('app')!;
   app.classList.toggle('agent-closed', !ui.agentOpen);
   app.classList.toggle('narrow', narrow());
-  const btn = $('#agent-toggle');
-  if (btn) btn.classList.toggle('on', ui.agentOpen);
+
 }
 
 function toggleAgent(open = !ui.agentOpen) {
@@ -782,7 +781,7 @@ function renderMain() {
       : h('div', { class: 'main-skeleton' }, h('div', { class: 'sk line wide' }), h('div', { class: 'sk line' }), h('div', { class: 'sk block' })));
     return;
   }
-  main.replaceChildren(renderHeader(d), h('div', { id: 'tabbar', class: 'tabbar' }), h('div', { id: 'content', class: 'content' }));
+  main.replaceChildren(renderHeader(d), h('div', { id: 'content', class: 'content' }));
   renderTabs();
   renderContent();
 }
@@ -792,42 +791,39 @@ function renderHeader(d: Details) {
   const changed = work?.files.filter((f) => f.status !== 'same').length ?? 0;
   const behind = work && work.baseVersionId !== d.artifact.currentVersionId;
   const inline = d.artifact.tags.includes('doc') || d.artifact.tags.includes('design');
+  const kind = kindOf(d.artifact.tags);
+  const access = ACCESS[d.artifact.accessSetting];
   const state = !work
-    ? h('span', { class: 'chip', title: inline ? 'Your first edit makes a working copy' : 'Not downloaded for editing yet' }, icon('eye', 12), inline ? 'Published' : 'Viewing')
+    ? h('span', { class: 'hdr-state', title: inline ? 'Your first edit makes a working copy' : 'Not downloaded for editing yet' }, h('span', { class: 'dot' }), 'Published')
     : work.dirty
-      ? h('span', { class: 'chip warn', title: work.files.filter((f) => f.status !== 'same').map((f) => `${f.status}: ${f.path}`).join('\n') }, h('span', { class: 'dot warn' }), `${changed} unpublished change${changed === 1 ? '' : 's'}`)
-      : h('span', { class: 'chip ok' }, icon('check', 12), 'In sync');
+      ? h('span', { class: 'hdr-state warn', title: work.files.filter((f) => f.status !== 'same').map((f) => `${f.status}: ${f.path}`).join('\n') }, h('span', { class: 'dot' }), `${changed} unpublished`)
+      : h('span', { class: 'hdr-state ok', title: 'Your working copy matches the published version' }, h('span', { class: 'dot' }), 'Up to date');
   const primary = !work
-    ? (inline ? null : h('button', { class: 'btn primary', onclick: () => checkout() }, icon('pencil', 14), 'Edit locally'))
-    : h('button', { class: 'btn primary', disabled: !work.dirty, onclick: () => publish(), title: work.dirty ? 'Upload the working copy as a new version' : 'No changes to publish' }, icon('upload', 14), `Publish v${d.current.version.number + 1}`);
-  const more = iconButton('more', 'More actions', (e) => openMoreMenu(e.currentTarget as HTMLElement), 'bordered');
-  const agentToggle = h('button', { class: `icon-btn bordered agent-toggle ${ui.agentOpen ? 'on' : ''}`, id: 'agent-toggle', title: 'Show or hide the agent (A)', 'aria-label': 'Toggle agent panel', onclick: () => toggleAgent() },
-    icon('panel', 16), pending().length ? h('span', { class: 'badge-dot', text: String(pending().length) }) : null);
-  const folder = ui.projects.find((p) => p.id === d.artifact.projectId);
+    ? (inline ? null : h('button', { class: 'btn primary', onclick: () => checkout() }, icon('pencil', 14), 'Edit'))
+    : h('button', { class: 'btn primary', disabled: !work.dirty, onclick: () => publish(), title: work.dirty ? `Publish your changes as version ${d.current.version.number + 1}` : 'No changes to publish' }, icon('upload', 14), 'Publish');
   return h('header', { class: 'hdr' },
-    h('button', { class: 'back-btn', title: 'Library (Esc)', 'aria-label': 'Back to Library', onclick: () => leaveDetail() }, icon('back', 16)),
-    h('div', { class: 'hdr-crumbs' },
-      h('button', { class: 'crumb-link', onclick: () => leaveDetail() }, 'Library'),
-      folder && ui.projects.length > 1 ? h('span', { class: 'crumb-sep', text: '/' }) : null,
-      folder && ui.projects.length > 1 ? h('button', { class: 'crumb-link', onclick: () => { ui.facets.project = folder.id; void leaveDetail(); } }, folder.name) : null,
-      h('span', { class: 'crumb-sep', text: '/' })),
-    h('div', { class: 'hdr-text' },
-      h('h1', { text: nameOf(d.artifact), title: nameOf(d.artifact), ondblclick: () => renameArtifact(d.artifact.id) }),
-      h('div', { class: 'hdr-meta' },
-        h('span', { text: `Version ${d.current.version.number}` }),
-        h('span', { class: 'sep', text: '·' }),
-        h('span', { text: `updated ${timeAgo(d.current.version.createdAt)}` }),
-        h('span', { class: 'sep', text: '·' }),
-        h('button', { class: 'meta-link', title: 'Sharing', onclick: () => openShare(d.artifact.id) }, icon(ACCESS[d.artifact.accessSetting]?.icon ?? 'lock', 12), ACCESS[d.artifact.accessSetting]?.short ?? d.artifact.accessSetting),
-        ...d.artifact.tags.filter((t) => !KINDS.some((k) => k.id === t)).map((t) => h('span', { class: 'tag', text: t })),
-        behind ? h('span', { class: 'chip warn small', title: 'Someone published after your working copy was made' }, `Your copy is from v${work!.baseVersionNumber}`) : null)),
-    h('span', { class: 'grow' }),
-    state,
-    primary,
-    h('button', { class: 'btn', onclick: () => openShare(d.artifact.id) }, icon('share', 14), 'Share'),
-    iconButton('download', 'Export', (e) => openExportMenu(e.currentTarget as HTMLElement), 'bordered'),
-    more,
-    agentToggle);
+    h('div', { class: 'hdr-left' },
+      h('button', { class: 'icon-btn agent-toggle', id: 'agent-toggle', title: 'Show the agent (A)', 'aria-label': 'Show agent panel', onclick: () => toggleAgent(true) },
+        icon('sidebar', 16), pending().length ? h('span', { class: 'badge-dot', text: String(pending().length) }) : null),
+      h('button', { class: 'icon-btn', title: 'Back to Library (Esc)', 'aria-label': 'Back to Library', onclick: () => leaveDetail() }, icon('back', 16)),
+      kindIcon(d.artifact.tags, 30),
+      h('div', { class: 'hdr-text' },
+        h('h1', {},
+          h('button', { class: 'hdr-title', title: 'Rename', onclick: () => renameArtifact(d.artifact.id) }, h('span', { class: 'ellipsis', text: nameOf(d.artifact) }))),
+        h('div', { class: 'hdr-meta' },
+          h('span', { text: kind?.one ?? 'Artifact' }),
+          h('button', { class: 'meta-link', title: 'Version history', onclick: () => switchTab('versions') }, `v${d.current.version.number}`),
+          h('span', { text: `Edited ${timeAgo(d.current.version.createdAt)}` }),
+          access ? h('button', { class: 'meta-link', title: `${access.label} — change sharing`, onclick: () => openShare(d.artifact.id) }, icon(access.icon, 11), access.short) : null,
+          behind ? h('span', { class: 'meta-warn', title: 'Someone published after your working copy was made' }, `Your copy is from v${work!.baseVersionNumber}`) : null))),
+    h('div', { id: 'tabbar', class: 'hdr-tabs' }, tabsNav(d)),
+    h('div', { class: 'hdr-right' },
+      state,
+      h('div', { class: 'btn-group' },
+        h('button', { class: 'btn ghost', onclick: () => openShare(d.artifact.id) }, icon('share', 14), 'Share'),
+        iconButton('download', 'Export', (e) => openExportMenu(e.currentTarget as HTMLElement)),
+        iconButton('more', 'More', (e) => openMoreMenu(e.currentTarget as HTMLElement))),
+      primary));
 }
 
 function openMoreMenu(anchor: HTMLElement) {
@@ -859,19 +855,19 @@ function tabsFor(tags: string[]): [Tab, string, string][] {
 }
 const defaultTab = (tags: string[]) => tabsFor(tags)[0][0];
 
-function renderTabs() {
-  const bar = $('#tabbar');
-  const d = ui.details;
-  if (!bar || !d) return;
+function tabsNav(d: Details) {
   const changed = d.work?.files.filter((f) => f.status !== 'same').length ?? 0;
   const openComments = ui.commentCounts.get(d.artifact.id);
   const badge = (id: Tab): Child =>
     id === 'code' && changed ? h('span', { class: 'count warn', text: String(changed) })
-      : id === 'comments' && openComments ? h('span', { class: 'count', text: String(openComments) })
-        : id === 'versions' ? h('span', { class: 'count muted', text: String(d.current.version.number) }) : null;
-  fill(bar,
-    h('nav', { class: 'tabs', role: 'tablist' }, ...tabsFor(d.artifact.tags).map(([id, label, ic]) =>
-      h('button', { class: `tab ${ui.tab === id ? 'active' : ''}`, role: 'tab', 'aria-selected': ui.tab === id ? 'true' : 'false', onclick: () => switchTab(id) }, icon(ic, 14), label, badge(id)))));
+      : id === 'comments' && openComments ? h('span', { class: 'count', text: String(openComments) }) : null;
+  return h('nav', { class: 'seg tabs-seg', role: 'tablist' }, ...tabsFor(d.artifact.tags).map(([id, label, ic], i) =>
+    h('button', { class: ui.tab === id ? 'on' : '', role: 'tab', title: `${label} (${i + 1})`, 'aria-selected': ui.tab === id ? 'true' : 'false', onclick: () => switchTab(id) }, icon(ic, 14), h('span', { class: 'tab-label', text: label }), badge(id))));
+}
+
+function renderTabs() {
+  const bar = $('#tabbar');
+  if (bar && ui.details) fill(bar, tabsNav(ui.details));
 }
 
 function previewToolbar(d: Details) {
@@ -1712,9 +1708,9 @@ function renderAgent() {
   } else if (msgs.length === 0 && !busy) {
     thread.append(h('div', { class: 'chat-empty' },
       h('div', { class: 'hero-icon' }, icon('sparkle', 20)),
-      h('h3', { text: 'Change it with Claude' }),
+      h('h3', { text: 'Change it with the agent' }),
       h('p', { class: 'muted', text: ui.details?.artifact.tags.includes('doc')
-        ? 'Ask for a change, or select text in the doc and choose “Edit with Claude”. Edits land in your working copy; you publish when it reads right.'
+        ? 'Ask for a change, or select text in the doc and choose “Ask agent”. Edits land in your working copy; you publish when it reads right.'
         : 'Describe a change, or point at an element (P) to comment on it. The agent edits your working copy; you review and publish.' }),
       h('div', { class: 'suggestions' }, ...suggestionsFor(ui.details?.artifact.tags ?? []).map((s) => h('button', { class: 'suggestion', onclick: () => { const i = document.getElementById('chat-input') as HTMLTextAreaElement | null; if (i) { i.value = s; i.focus(); autoGrow(i); } } }, s)))));
   } else {
@@ -1759,16 +1755,16 @@ function renderAgent() {
 
   fill(panel,
     h('div', { class: 'agent-head' },
-      h('span', { class: 'agent-mark big' }, icon('sparkle', 14)),
+      h('span', { class: 'agent-mark big' }, icon('sparkle', 15)),
       h('div', { class: 'agent-title' }, h('strong', { text: 'Agent' }),
         h('span', { class: `agent-status ${busy ? 'busy' : c.status ?? 'none'}`, text: c.sending ? 'Sending…' : c.status === 'busy' ? 'Working' : c.status === 'waiting' ? 'Needs you' : c.sessionId ? 'Ready' : 'Not started' })),
       h('span', { class: 'grow' }),
-      c.sessionId ? h('button', { class: 'btn small ghost', title: 'Open the full conversation in OpenChamber', onclick: () => host.openSession(c.sessionId!).catch(toastError) }, 'Open chat', icon('external', 12)) : null,
+      c.sessionId ? iconButton('external', 'Open the full conversation in OpenChamber', () => void host.openSession(c.sessionId!).catch(toastError)) : null,
       ui.selectedId && (c.sessionId || msgs.length) ? iconButton('more', 'Chat options', (e) => openMenu(e.currentTarget as HTMLElement, [
         { label: 'Start a new conversation', icon: 'plus', onSelect: () => forgetChat() },
         { label: 'Clear this history', icon: 'trash', onSelect: () => { ui.history.set(ui.selectedId!, []); void host.storage.delete(`chat:${ui.selectedId}`); renderAgent(); } },
       ])) : null,
-      iconButton('x', 'Hide agent', () => toggleAgent(false), 'agent-close')),
+      iconButton('sidebar', 'Hide the agent (A)', () => toggleAgent(false))),
     thread,
     ui.selectedId
       ? h('div', { class: 'composer' }, notesBox,
@@ -1793,7 +1789,7 @@ function autoGrow(t: HTMLTextAreaElement) {
 function refreshAgentToggle() {
   const b = $('#agent-toggle');
   if (!b) return;
-  b.replaceChildren(icon('panel', 16), pending().length ? h('span', { class: 'badge-dot', text: String(pending().length) }) : '');
+  b.replaceChildren(icon('sidebar', 16), pending().length ? h('span', { class: 'badge-dot', text: String(pending().length) }) : '');
 }
 
 async function sendChat(text: string, label?: string) {

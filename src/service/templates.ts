@@ -41,7 +41,7 @@ export function docTemplate(name: string) {
   <main data-oc-doc>
     <section data-tab="Overview">
       <h1>${esc(name)}</h1>
-      <p>Start writing here, or ask Claude to draft it.</p>
+      <p>Start writing here, or ask the agent to draft it.</p>
     </section>
   </main>
 </body>
@@ -80,7 +80,7 @@ export function designTemplate(name: string) {
     <section data-artboard="Mobile" style="width: 390px; height: 844px;">
       <div class="screen">
         <h1>${esc(name)}</h1>
-        <p>A starting artboard. Ask Claude to design it, or select an element to edit it.</p>
+        <p>A starting artboard. Ask the agent to design it, or select an element to edit it.</p>
         <div class="card">Card</div>
         <button class="button">Get started</button>
       </div>

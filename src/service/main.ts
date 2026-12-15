@@ -73,7 +73,9 @@ const saveConfig = () => writeJson(CONFIG_FILE, config, true);
 // The package ships an OpenChamber theme. The page offers to copy it into the
 // server's themes folder; OpenChamber picks it up on its own within seconds.
 
-const THEME_ID = 'claude-desktop-dark';
+const THEME_ID = 'ember-dark';
+// Earlier versions installed the same theme under another id; remove that copy (only if it is ours).
+const LEGACY_THEME_IDS = ['claude-desktop-dark'];
 const PACKAGE_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const THEME_SOURCE = join(PACKAGE_DIR, 'themes', `${THEME_ID}.json`);
 const THEMES_DIR = join(process.env.OPENCHAMBER_DATA_DIR ? resolve(process.env.OPENCHAMBER_DATA_DIR) : join(homedir(), '.config', 'openchamber'), 'themes');
@@ -101,7 +103,19 @@ async function themeStatus() {
 
 // On start, copy the bundled theme once per theme version. A theme the user
 // deleted stays deleted until the bundled theme changes.
+async function removeLegacyThemes() {
+  for (const id of LEGACY_THEME_IDS) {
+    const file = join(THEMES_DIR, `${id}.json`);
+    const text = await readFile(file, 'utf8').catch(() => null);
+    if (!text) continue;
+    try {
+      if (JSON.parse(text)?.metadata?.id === id) await rm(file, { force: true });
+    } catch {}
+  }
+}
+
 async function autoInstallTheme() {
+  await removeLegacyThemes();
   try {
     const bundled = await readFile(THEME_SOURCE, 'utf8');
     const hash = sha(bundled);

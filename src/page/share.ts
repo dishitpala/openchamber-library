@@ -1,4 +1,4 @@
-// Share dialog and exports, after Claude's Share / Export controls.
+// Share dialog (who has access, copy link) and exports.
 import { h, fill, icon } from './kit';
 import { host, svc, toastError, toastOk } from './api';
 

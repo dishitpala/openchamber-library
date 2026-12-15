@@ -560,7 +560,7 @@ export function mountDesign(root: HTMLElement, ctx: ViewCtx): MountedView {
       h('div', { class: 'pf-sel' }, h('span', { class: 'pf-tag', text: sel.tag }), h('span', { class: 'ellipsis grow', text: sel.label.replace(/^\S+\s*/, '') || sel.label }), h('span', { class: 'muted small', text: sel.artboard })),
       h('div', { class: 'row-actions' },
         h('button', { class: 'btn small', onclick: () => { ctx.setFrame(frame); post({ type: 'oc-picker', active: true }); setMode('comment'); } }, icon('comment', 13), 'Comment'),
-        h('button', { class: 'btn small', onclick: () => void askClaude() }, icon('sparkle', 13), 'Ask Claude')),
+        h('button', { class: 'btn small', onclick: () => void askAgent() }, icon('sparkle', 13), 'Ask agent')),
       sel.text !== null ? h('div', { class: 'pf-group' }, h('div', { class: 'pf-title', text: 'Text' }), textField()) : null,
       h('div', { class: 'pf-group' }, h('div', { class: 'pf-title', text: 'Typography' }),
         h('div', { class: 'pf-grid' },
@@ -595,7 +595,7 @@ export function mountDesign(root: HTMLElement, ctx: ViewCtx): MountedView {
     return ta;
   }
 
-  async function askClaude() {
+  async function askAgent() {
     if (!sel) return;
     const t = sel;
     const input = h('textarea', { class: 'input', rows: 3, placeholder: 'What should change about this element?' }) as HTMLTextAreaElement;
@@ -625,7 +625,7 @@ export function mountDesign(root: HTMLElement, ctx: ViewCtx): MountedView {
     const ask = h('button', { class: 'btn small', onclick: async () => {
       await flush();
       await ctx.sendToAgent(`Make this design easier to adjust: move its key values (brand and text colours, spacing scale, corner radius, type sizes) into CSS custom properties on :root with clear names, and use them throughout ${ctx.entryPath()}. Keep the look the same.`, 'Add adjustment controls');
-    } }, icon('sparkle', 13), 'Ask Claude for more');
+    } }, icon('sparkle', 13), 'Ask agent for more');
     if (!vars.length) {
       return h('div', { class: 'pf-empty' }, h('p', { class: 'muted', text: 'Tweaks are the design’s CSS custom properties on :root. This design has none yet.' }), ask);
     }

@@ -1,5 +1,5 @@
 {
-  "metadata": { "id": "claude-desktop-dark", "name": "Claude Desktop Dark", "variant": "dark" },
+  "metadata": { "id": "ember-dark", "name": "Ember Dark", "variant": "dark" },
   "colors": {
     "primary": { "base": "#d97757", "foreground": "#ffffff", "hover": "#e08a6d", "active": "#c6613f" },
     "surface": {

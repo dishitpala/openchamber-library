@@ -1,5 +1,5 @@
 // Doc editor: a rich-text page with doc tabs, a floating format toolbar,
-// comments on selected text (with "Send to Claude"), and autosave to the working copy.
+// comments on selected text (with "Send to agent"), and autosave to the working copy.
 // File format: <main data-oc-doc> with one <section data-tab="Name"> per tab (see service/templates.ts).
 import { h, fill, icon, iconButton, openMenu, textDialog, confirmDialog, timeAgo, hueOf, initials } from './kit';
 import { toastError } from './api';
@@ -108,7 +108,7 @@ function findQuote(root: Node, a: TextAnchor) {
 
 const BLOCK_STYLES: [string, string, string][] = [['p', 'Text', 'P'], ['h1', 'Heading 1', 'H1'], ['h2', 'Heading 2', 'H2'], ['h3', 'Heading 3', 'H3'], ['blockquote', 'Quote', 'BLOCKQUOTE'], ['pre', 'Code', 'PRE']];
 const SHORTCUTS: [string, string][] = [
-  ['Bold', '⌘B'], ['Italic', '⌘I'], ['Link', '⌘K'], ['Comment on selection', '⌘⌥M'], ['Edit selection with Claude', '⌘⇧E'],
+  ['Bold', '⌘B'], ['Italic', '⌘I'], ['Link', '⌘K'], ['Comment on selection', '⌘⌥M'], ['Ask the agent about the selection', '⌘⇧E'],
   ['Save now', '⌘S'], ['Heading 1 / 2 / 3', '# / ## / ### then space'], ['Bulleted list', '- then space'], ['Numbered list', '1. then space'], ['Quote', '> then space'],
   ['Keyboard shortcuts', '⌘/'],
 ];
@@ -286,8 +286,8 @@ export function mountDoc(root: HTMLElement, ctx: ViewCtx): MountedView {
       icon('doc', 16),
       h('div', { class: 'grow' },
         h('strong', { text: convertible ? 'This page isn’t in the Doc format yet.' : 'This page has scripts, so it can’t be edited as a doc.' }),
-        h('div', { class: 'muted small', text: convertible ? 'Your first edit turns it into a Doc: the text stays, its own layout styles are replaced with the Doc style.' : 'Edit it in Code, or ask Claude to rewrite it as a Doc.' })),
-      !convertible ? h('button', { class: 'btn small', onclick: () => void ctx.sendToAgent('Rewrite this artifact as a Doc: move all the content into <main data-oc-doc> with one <section data-tab="…"> per logical part, plain semantic HTML only, no scripts.', 'Convert to a Doc') }, icon('sparkle', 13), 'Ask Claude to convert') : null));
+        h('div', { class: 'muted small', text: convertible ? 'Your first edit turns it into a Doc: the text stays, its own layout styles are replaced with the Doc style.' : 'Edit it in Code, or ask the agent to rewrite it as a Doc.' })),
+      !convertible ? h('button', { class: 'btn small', onclick: () => void ctx.sendToAgent('Rewrite this artifact as a Doc: move all the content into <main data-oc-doc> with one <section data-tab="…"> per logical part, plain semantic HTML only, no scripts.', 'Convert to a Doc') }, icon('sparkle', 13), 'Ask agent to convert') : null));
   }
 
   // ---- saving
@@ -388,7 +388,7 @@ export function mountDoc(root: HTMLElement, ctx: ViewCtx): MountedView {
     if (mod && e.key.toLowerCase() === 's') { e.preventDefault(); void save(); }
     else if (mod && e.key.toLowerCase() === 'k') { e.preventDefault(); void addLink(); }
     else if (mod && e.altKey && (e.key.toLowerCase() === 'm' || e.code === 'KeyM')) { e.preventDefault(); startComment(); }
-    else if (mod && e.shiftKey && e.key.toLowerCase() === 'e') { e.preventDefault(); void editWithClaude(); }
+    else if (mod && e.shiftKey && e.key.toLowerCase() === 'e') { e.preventDefault(); void editWithAgent(); }
     else if (mod && e.key === '/') { e.preventDefault(); shortcuts(); }
     else if (e.key === 'Escape') { fmt.hidden = true; }
   });
@@ -453,7 +453,7 @@ export function mountDoc(root: HTMLElement, ctx: ViewCtx): MountedView {
       h('button', { class: 'fmt-btn', title: 'Link (⌘K)', onmousedown: keep(() => void addLink()) }, icon('link', 15)),
       h('span', { class: 'fmt-sep' }),
       h('button', { class: 'fmt-btn', title: 'Comment (⌘⌥M)', onmousedown: keep(() => startComment()) }, icon('comment', 15), h('span', { text: 'Comment' })),
-      h('button', { class: 'fmt-btn claude', title: 'Edit with Claude (⌘⇧E)', onmousedown: keep(() => void editWithClaude()) }, icon('sparkle', 15), h('span', { text: 'Edit with Claude' })));
+      h('button', { class: 'fmt-btn agent', title: 'Ask the agent to edit this (⌘⇧E)', onmousedown: keep(() => void editWithAgent()) }, icon('sparkle', 15), h('span', { text: 'Ask agent' })));
   }
 
   function remember() {
@@ -505,11 +505,11 @@ export function mountDoc(root: HTMLElement, ctx: ViewCtx): MountedView {
     return { kind: 'text', tab: tabs[active].name, quote: quote.slice(0, 500), prefix: full.slice(Math.max(0, s - 32), s), suffix: full.slice(e, e + 32) };
   }
 
-  async function editWithClaude() {
+  async function editWithAgent() {
     const a = selectionAnchor();
     if (!a) return;
     fmt.hidden = true;
-    const ask = await textDialog('Edit with Claude', { label: `“${a.quote.slice(0, 90)}${a.quote.length > 90 ? '…' : ''}”`, placeholder: 'e.g. Make this shorter and more direct', confirmLabel: 'Send' });
+    const ask = await textDialog('Ask the agent to edit', { label: `“${a.quote.slice(0, 90)}${a.quote.length > 90 ? '…' : ''}”`, placeholder: 'e.g. Make this shorter and more direct', confirmLabel: 'Send' });
     if (!ask) return;
     await save();
     await ctx.sendToAgent(`In the doc tab "${a.tab}", change this passage:\n\n"${a.quote}"\n\nRequest: ${ask}\n\nEdit only that passage in ${ctx.entryPath()}; keep the rest of the doc as it is.`, `Edit: ${ask}`);
@@ -583,7 +583,7 @@ export function mountDoc(root: HTMLElement, ctx: ViewCtx): MountedView {
     const resolved = threads.filter((t) => t.state === 'resolved').length;
     fill(margin,
       h('div', { class: 'cm-head' }, h('span', { class: 'section-label', text: 'Comments' }), h('span', { class: 'grow' }),
-        open.length ? h('button', { class: 'btn small ghost', title: 'Ask Claude to address every open comment', onclick: () => void askAll(open) }, icon('sparkle', 13), 'Address all') : null,
+        open.length ? h('button', { class: 'btn small ghost', title: 'Ask the agent to address every open comment', onclick: () => void askAll(open) }, icon('sparkle', 13), 'Address all') : null,
         iconButton('x', 'Hide comments', () => { showMargin = false; drawMargin(); drawBar(); })),
       composer ? newCommentCard(composer) : null,
       !composer && !open.length ? h('div', { class: 'cm-empty muted' }, h('p', { text: 'No open comments.' }), h('p', { class: 'small', text: 'Select text and choose Comment, or press ⌘⌥M.' })) : null,
@@ -596,8 +596,8 @@ export function mountDoc(root: HTMLElement, ctx: ViewCtx): MountedView {
   }
 
   function newCommentCard(a: TextAnchor) {
-    const input = h('textarea', { class: 'input', rows: 3, placeholder: 'Add a comment… mention @Claude to have it make the edit' }) as HTMLTextAreaElement;
-    const toClaude = h('input', { type: 'checkbox', checked: true }) as HTMLInputElement;
+    const input = h('textarea', { class: 'input', rows: 3, placeholder: 'Add a comment… mention @agent to have it make the edit' }) as HTMLTextAreaElement;
+    const toAgent = h('input', { type: 'checkbox', checked: true }) as HTMLInputElement;
     const send = async () => {
       const body = input.value.trim();
       if (!body) { input.focus(); return; }
@@ -606,7 +606,7 @@ export function mountDoc(root: HTMLElement, ctx: ViewCtx): MountedView {
       paintHighlights();
       try {
         await ctx.comments.post(body, a, ctx.entryPath());
-        if (toClaude.checked || /@claude\b/i.test(body)) {
+        if (toAgent.checked || /@agent\b/i.test(body)) {
           await save();
           await ctx.sendToAgent(`A comment on the doc tab "${a.tab}", on this passage:\n\n"${a.quote}"\n\nComment: ${body}\n\nMake the change it asks for in ${ctx.entryPath()} (only that passage unless it says otherwise), then reply with what you changed.`, `Comment: ${body}`);
         }
@@ -623,7 +623,7 @@ export function mountDoc(root: HTMLElement, ctx: ViewCtx): MountedView {
       h('div', { class: 'cm-quote', text: a.quote }),
       input,
       h('div', { class: 'cm-actions' },
-        h('label', { class: 'check small', title: 'Claude makes the change the comment asks for' }, toClaude, 'Send to Claude'),
+        h('label', { class: 'check small', title: 'The agent makes the change the comment asks for' }, toAgent, 'Send to agent'),
         h('span', { class: 'grow' }),
         h('button', { class: 'btn small ghost', onclick: () => { composer = null; drawMargin(); paintHighlights(); } }, 'Cancel'),
         h('button', { class: 'btn small primary', onclick: () => void send(), title: '⌘Enter' }, 'Comment')));
@@ -640,7 +640,7 @@ export function mountDoc(root: HTMLElement, ctx: ViewCtx): MountedView {
       reply.value = '';
       try {
         await ctx.comments.reply(t.id, body);
-        if (/@claude\b/i.test(body)) await ctx.sendToAgent(`Reply on a doc comment${a ? ` about "${a.quote}"` : ''}: ${body}`, `Reply: ${body}`);
+        if (/@agent\b/i.test(body)) await ctx.sendToAgent(`Reply on a doc comment${a ? ` about "${a.quote}"` : ''}: ${body}`, `Reply: ${body}`);
         await loadReplies();
       } catch (err) { toastError(err); }
     });
@@ -662,7 +662,7 @@ export function mountDoc(root: HTMLElement, ctx: ViewCtx): MountedView {
       paintHighlights();
     } },
       h('div', { class: 'cm-who' }, avatar(t.author.displayName), h('strong', { class: 'ellipsis', text: t.author.displayName }), h('span', { class: 'muted', text: timeAgo(t.createdAt) }), h('span', { class: 'grow' }),
-        iconButton('sparkle', 'Ask Claude to address this', () => void askAll([t])),
+        iconButton('sparkle', 'Ask the agent to address this', () => void askAll([t])),
         iconButton('check', 'Resolve', async () => { try { await ctx.comments.setState(t.id, 'resolved'); void loadComments(); } catch (e) { toastError(e); } })),
       a ? h('div', { class: 'cm-quote', text: a.quote }) : null,
       h('div', { class: 'cm-text', text: t.body }),

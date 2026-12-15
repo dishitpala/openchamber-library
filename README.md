@@ -3,7 +3,7 @@
 A full-screen **Artifacts** page for OpenChamber backed by your own Artifact Server.
 Enter its URL (for example `https://artifacts.example.com`) and an API key on first run.
 
-It follows the Library, Docs and Design parts of the Claude app:
+What it does:
 
 - **Library**: everything grouped by day (Pinned, Today, Yesterday, …), filters for Type,
   Sharing, Project and Status (Active / Editing / Has comments / Archived), search (`/`), a
@@ -13,8 +13,8 @@ It follows the Library, Docs and Design parts of the Claude app:
   Artifact Server has no rename); Delete removes the artifact from the server.
 - **Docs** (artifacts tagged `doc`): edit the page directly. Doc tabs, Normal / Wide width,
   a floating toolbar on selection (text style, lists, bold, italic, link, Comment, Edit with
-  Claude), Markdown shortcuts, autosave to the working copy. Comments anchor to the selected
-  text, are highlighted in the doc, and "Send to Claude" (on by default, or @Claude) has the
+  agent), Markdown shortcuts, autosave to the working copy. Comments anchor to the selected
+  text, are highlighted in the doc, and "Send to agent" (on by default, or @agent) has the
   agent make the edit. Format: `<main data-oc-doc>` with one `<section data-tab="…">` per tab.
 - **Designs** (artifacts tagged `design`): artboards on a zoomable canvas (wheel / ⌘-wheel,
   Space or H to pan, 0 to fit, ⇧G guides). Select an element to edit text, type, colour (with
@@ -28,7 +28,7 @@ It follows the Library, Docs and Design parts of the Claude app:
   `~/Downloads`.
 - Every artifact also has Preview, Code (built-in editor), Comments, Versions (preview, make
   current, edit from here), **Publish new version**, and an agent chat that edits the working
-  copy.
+  copy. The agent lives in a collapsible panel on the left (A to show or hide).
 
 ## Build
 
@@ -42,7 +42,7 @@ In OpenChamber, open Settings → Extensions → Add and paste
 this folder. Approve the requested capabilities (sessions, local service,
 session control), then open **Your library** from the sidebar pages.
 
-Installing the extension also installs the bundled **Claude Desktop Dark** theme
+Installing the extension also installs the bundled **Ember Dark** theme
 (its service runs in the background for this). Turn it on in Settings → Appearance,
 under the dark theme. If you delete the theme, it stays deleted until a new
 version of the extension ships an updated theme.

@@ -239,7 +239,7 @@ function docTemplate(name) {
   <main data-oc-doc>
     <section data-tab="Overview">
       <h1>${esc(name)}</h1>
-      <p>Start writing here, or ask Claude to draft it.</p>
+      <p>Start writing here, or ask the agent to draft it.</p>
     </section>
   </main>
 </body>
@@ -277,7 +277,7 @@ function designTemplate(name) {
     <section data-artboard="Mobile" style="width: 390px; height: 844px;">
       <div class="screen">
         <h1>${esc(name)}</h1>
-        <p>A starting artboard. Ask Claude to design it, or select an element to edit it.</p>
+        <p>A starting artboard. Ask the agent to design it, or select an element to edit it.</p>
         <div class="card">Card</div>
         <button class="button">Get started</button>
       </div>
@@ -373,7 +373,8 @@ var loadAll = async () => {
 var metaOf = (id) => (state.meta ??= {})[id] ?? {};
 var saveState = () => writeJson(STATE_FILE, state);
 var saveConfig = () => writeJson(CONFIG_FILE, config, true);
-var THEME_ID = "claude-desktop-dark";
+var THEME_ID = "ember-dark";
+var LEGACY_THEME_IDS = ["claude-desktop-dark"];
 var PACKAGE_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 var THEME_SOURCE = join(PACKAGE_DIR, "themes", `${THEME_ID}.json`);
 var THEMES_DIR = join(process.env.OPENCHAMBER_DATA_DIR ? resolve(process.env.OPENCHAMBER_DATA_DIR) : join(homedir(), ".config", "openchamber"), "themes");
@@ -396,7 +397,19 @@ async function themeStatus() {
     autoInstalled: installed === bundled && auto === sha(bundled) && !dismissed
   };
 }
+async function removeLegacyThemes() {
+  for (const id of LEGACY_THEME_IDS) {
+    const file = join(THEMES_DIR, `${id}.json`);
+    const text = await readFile(file, "utf8").catch(() => null);
+    if (!text) continue;
+    try {
+      if (JSON.parse(text)?.metadata?.id === id) await rm(file, { force: true });
+    } catch {
+    }
+  }
+}
 async function autoInstallTheme() {
+  await removeLegacyThemes();
   try {
     const bundled = await readFile(THEME_SOURCE, "utf8");
     const hash = sha(bundled);
