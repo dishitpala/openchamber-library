@@ -26,6 +26,13 @@ What it does:
   link) and copy link. **Export**: Docs to Markdown, Word (.doc), PDF (print), HTML, plain
   text, or copy as Markdown; other artifacts to standalone HTML, PDF or .zip. Files go to
   `~/Downloads`.
+- **Agent sidebar** (left, A to show or hide): the full conversation (replies, thinking,
+  tool steps), a **model picker** (models from your OpenCode config and ones you used
+  recently, or any `provider/model`), and the agent's **questions and permission requests**
+  answered right in the panel (Allow once / Deny, or the question's form). A session's model
+  is fixed when it starts, so picking another model starts a new conversation that carries
+  the recent messages over.
+- **Designs** show only the screens on the canvas, with no page around them.
 - Every artifact also has Preview, Code (built-in editor), Comments, Versions (preview, make
   current, edit from here), **Publish new version**, and an agent chat that edits the working
   copy. The agent lives in a collapsible panel on the left (A to show or hide).
@@ -40,7 +47,7 @@ What it does:
 In OpenChamber, open Settings → Extensions → Add and paste
 `https://github.com/dishitpala/openchamber-library`, or choose a local clone of
 this folder. Approve the requested capabilities (sessions, local service,
-session control), then open **Your library** from the sidebar pages.
+session control and answers, session events, transcript, read-only OpenCode access), then open **Your library** from the sidebar pages.
 
 Installing the extension also installs the bundled **Ember Dark** theme
 (its service runs in the background for this). Turn it on in Settings → Appearance,

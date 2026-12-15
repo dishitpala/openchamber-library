@@ -85,6 +85,31 @@ const designThreads = [
   { id: 'g1', body: 'Button feels heavy on mobile; try the outline style.', state: 'open', path: 'index.html', versionId: 'ver_art_2_2', createdAt: iso(40), replyCount: 0, author: { displayName: 'Priya', principalKind: 'human' }, anchor: { kind: 'element', selector: 'body > main > section:nth-of-type(1) > div > button', tag: 'button', text: 'Get started' } },
 ];
 const meta: Record<string, Record<string, unknown>> = { art_4: { pinned: true } };
+const askMode = params.get('ask');
+const transcriptFor: Record<string, unknown[]> = {
+  art_8: [
+    { id: 'm1', role: 'user', at: now - 9 * 60000, text: 'Tighten the Goals section and turn the milestones into a table with owners.' },
+    { id: 'm2', role: 'assistant', at: now - 9 * 60000 + 4000, model: 'llamacpp/qwen4-35b-a3b', done: true, parts: [
+      { kind: 'reasoning', text: 'The goals list has three items; the third is a date, which belongs in milestones.', done: true },
+      { kind: 'tool', tool: { name: 'read', status: 'completed', target: 'index.html' } },
+      { kind: 'tool', tool: { name: 'edit', status: 'completed', target: 'index.html' } },
+      { kind: 'text', text: 'Done. I made two changes:\n\n- **Goals** now has two short items; the date moved to Milestones.\n- **Milestones** is a table with *Milestone*, *Owner* and *Date* columns.' },
+    ] },
+    { id: 'm3', role: 'user', at: now - 2 * 60000, text: 'Can you also check the research tab for anything outdated?' },
+    { id: 'm4', role: 'assistant', at: now - 2 * 60000 + 3000, model: 'llamacpp/qwen4-35b-a3b', done: false, parts: [
+      { kind: 'tool', tool: { name: 'read', status: 'completed', target: 'index.html' } },
+      { kind: 'text', text: 'The research notes cite November interviews. Before I rewrite anything, one question.' },
+    ] },
+  ],
+};
+const askList = askMode === 'form'
+  ? [{ kind: 'form', id: 'f1', title: 'How should I handle the outdated notes?', at: now, fields: [
+      { key: 'action', type: 'multiselect', title: 'What should I do?', description: null, required: true, custom: true, options: [{ value: 'mark', label: 'Mark them as outdated' }, { value: 'rewrite', label: 'Rewrite with current numbers' }, { value: 'remove', label: 'Remove them' }] },
+      { key: 'note', type: 'string', title: 'Anything else?', description: 'Optional', required: false },
+    ] }]
+  : askMode === 'permission'
+    ? [{ kind: 'permission', requestId: 'p1', action: 'bash', resources: ['npx prettier --write index.html'], message: 'Format the document after editing', at: now }]
+    : [];
 const enc = new TextEncoder();
 const find = (id: string) => artifacts.find((a) => a.id === id)!;
 const details = (a: MockArtifact) => ({
@@ -102,6 +127,12 @@ function route(method: string, path: string, query: Record<string, string>, body
   if (r === 'config') return method === 'GET' ? { serverUrl: 'https://artifacts.example.com', hasKey: !unconfigured, workspaceDir: '~/Artifacts', projectId: '' } : { saved: true };
   if (r === 'session') return { principal: 'you' };
   if (r === 'projects') return { projects: [{ id: 'prj_default', name: 'Default' }, { id: 'prj_pocket', name: 'Pocket' }, { id: 'prj_news', name: 'News' }] };
+  if (r === 'models') return { defaultModel: 'llamacpp/qwen4-35b-a3b', models: [
+    { value: 'llamacpp/qwen4-35b-a3b', label: 'Qwen4 35B-A3B', provider: 'AREA51', source: 'config' },
+    { value: 'llamacpp/qwen3.8-27b', label: 'Qwen 3.8 27B', provider: 'AREA51', source: 'config' },
+    { value: 'llamacpp/inkling-2-mini', label: 'Inkling 2 Mini', provider: 'AREA51', source: 'config' },
+    { value: 'openrouter/deepseek-v4', label: 'deepseek-v4', provider: 'openrouter', source: 'recent' },
+  ] };
   if (r === 'downloads') return { path: `/home/you/Downloads/${query.name}` };
   if (r === 'artifacts' && !id) {
     const q = (query.search ?? '').toLowerCase();
@@ -122,7 +153,10 @@ function route(method: string, path: string, query: Record<string, string>, body
   if (b === 'comments' && !c && method === 'POST') return {};
   if (b === 'comments' && !c) return { items: a.id === 'art_1' ? threads : a.id === 'art_8' ? docThreads : a.id === 'art_2' ? designThreads : [] };
   if (b === 'comments' && c) return { replies: [{ id: 'r1', body: 'Agreed — will add Jan 15 / Feb 1 / Mar 3.', createdAt: iso(20), author: { displayName: 'Agent' } }] };
-  if (b === 'chat') return method === 'GET' ? { sessionId: chats[a.id] ? `ses_${a.id}` : null, ...(chats[a.id] ?? { status: null, reply: null }) } : { sessionId: `ses_${a.id}`, started: false };
+  if (b === 'chat' && c === 'messages') return { items: transcriptFor[a.id] ?? [] };
+  if (b === 'chat' && c === 'answer') return { answered: true };
+  if (b === 'chat' && transcriptFor[a.id]) return method === 'GET' ? { sessionId: `ses_${a.id}`, status: askList.length ? 'waiting' : 'idle', reply: null, asks: askList, model: 'llamacpp/qwen4-35b-a3b', transcript: true } : { sessionId: `ses_${a.id}`, started: false };
+  if (b === 'chat') return method === 'GET' ? { sessionId: chats[a.id] ? `ses_${a.id}` : null, ...(chats[a.id] ?? { status: null, reply: null }), asks: [], model: '', transcript: false } : { sessionId: `ses_${a.id}`, started: false };
   return {};
 }
 
@@ -137,6 +171,7 @@ export function connectHost() {
       if (req.responseType === 'bytes') return { status: 200, bytes: out as Uint8Array };
       return { status: 200, body: JSON.stringify(out) };
     },
+    onServiceEvent: () => () => {},
     toast: async (t: { message: string }) => console.log('toast', t.message),
     openUrl: async () => {},
     writeClipboard: async () => {},

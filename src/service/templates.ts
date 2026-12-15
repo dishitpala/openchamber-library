@@ -66,8 +66,8 @@ export function designTemplate(name: string) {
       --title-size: 34px;
     }
     body { margin: 0; font-family: Inter, system-ui, sans-serif; color: var(--ink); }
-    main[data-oc-canvas] { display: flex; gap: 64px; align-items: flex-start; padding: 64px; background: #f0eee9; min-height: 100vh; box-sizing: border-box; }
-    section[data-artboard] { flex: none; background: var(--paper); box-shadow: 0 1px 3px rgb(0 0 0 / .08); overflow: hidden; }
+    main[data-oc-canvas] { display: flex; gap: 64px; align-items: flex-start; padding: 64px; box-sizing: border-box; }
+    section[data-artboard] { flex: none; background: var(--paper); box-shadow: 0 0 0 1px rgb(0 0 0 / .08), 0 8px 30px rgb(0 0 0 / .12); overflow: hidden; }
     .screen { padding: var(--space); display: flex; flex-direction: column; gap: calc(var(--space) * .66); }
     .screen h1 { font-size: var(--title-size); line-height: 1.1; margin: 48px 0 0; letter-spacing: -.02em; }
     .screen p { margin: 0; color: #6b675f; line-height: 1.5; }
@@ -119,7 +119,7 @@ export function kindRules(tags: string[]) {
   }
   if (tags.includes('design')) {
     return [
-      '- This is a Design. Keep each screen as <section data-artboard="Name" style="width:…px;height:…px"> inside <main data-oc-canvas>.',
+      '- This is a Design: only the screens matter, with nothing drawn around them (no page background, titles or notes outside the screens). Keep each screen as <section data-artboard="Name" style="width:…px;height:…px"> inside <main data-oc-canvas>.',
       '- Put the values a person may want to tweak (colours, spacing, radius, type sizes) in CSS custom properties on :root and use them in the rules. The Library shows them as adjustment controls.',
       '- Keep it self-contained: no CDNs, inline SVG for icons.',
     ];

@@ -1,6 +1,6 @@
 {
   "name": "openchamber-artifacts",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -17,7 +17,7 @@
   "openchamber": {
     "apiVersion": 1,
     "engines": {
-      "openchamber": ">=2.9.0"
+      "openchamber": ">=2.10.0"
     },
     "id": "artifacts",
     "name": "Library",
@@ -33,9 +33,22 @@
       "service": {
         "entry": "service/main.js",
         "runtime": "host",
-        "keepRunning": true
+        "keepRunning": true,
+        "provides": [
+          "opencode"
+        ]
       },
       "sessionControl": {
+        "content": true,
+        "answers": true
+      },
+      "sessionEvents": {
+        "events": [
+          "permission-asked",
+          "question-asked",
+          "turn-finished",
+          "turn-failed"
+        ],
         "content": true
       }
     }

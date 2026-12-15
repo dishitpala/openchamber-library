@@ -17,7 +17,7 @@ type Edit = { kind: 'style'; selector: string; prop: string; value: string } | {
 
 // ------------------------------------------------------------------ runs inside the canvas frame (self-contained)
 
-export function designScript(file: string) {
+export function designScript(file: string, dark = false) {
   let mode = 'select';
   let selected: Element | null = null;
   let hover: Element | null = null;
@@ -40,6 +40,15 @@ export function designScript(file: string) {
     pinLayer.style.cssText = `position:absolute;left:0;top:0;z-index:${Z}`;
     document.documentElement.append(pinLayer);
     document.documentElement.style.overflow = 'hidden';
+    // On the canvas only the screens show: the page around them is see-through.
+    const isCanvas = !!document.querySelector('main[data-oc-canvas]');
+    if (isCanvas) {
+      const st = document.createElement('style');
+      st.setAttribute('data-oc-ui', '');
+      st.textContent = `:root{color-scheme:light!important}html,body,main[data-oc-canvas]{background:transparent!important;background-image:none!important}main[data-oc-canvas]{min-height:0!important}section[data-artboard]{box-shadow:0 0 0 1px rgba(0,0,0,.07),0 12px 40px rgba(0,0,0,${dark ? '.45' : '.14'})!important}`;
+      document.head.append(st);
+    }
+    const isEmpty = (el: Element | null) => !el || el === document.documentElement || el === document.body || el.matches('main[data-oc-canvas]');
 
     const isOurs = (el: Element | null) => !!el && !!el.closest('[data-oc-ui]');
     const unique = (s: string) => { try { return document.querySelectorAll(s).length === 1; } catch { return false; } };
@@ -117,7 +126,7 @@ export function designScript(file: string) {
         const r = box(b);
         const l = document.createElement('div');
         l.textContent = b.getAttribute('data-artboard') || 'Artboard';
-        l.style.cssText = `position:absolute;left:${r.x}px;top:${r.y - 24}px;font:500 13px system-ui,sans-serif;color:#6b675f;white-space:nowrap`;
+        l.style.cssText = `position:absolute;left:${r.x}px;top:${r.y - 24}px;font:500 13px system-ui,sans-serif;color:${dark ? '#a8a6a0' : '#6b675f'};white-space:nowrap`;
         labels.append(l);
       });
     };
@@ -195,7 +204,7 @@ export function designScript(file: string) {
     document.addEventListener('mousemove', (e) => {
       const t = e.target as Element;
       if (isOurs(t) || editing) return;
-      hover = t === document.documentElement || t === document.body ? null : t;
+      hover = isEmpty(t) ? null : t;
       place(hoverBox, mode === 'hand' ? null : hover);
       hoverBox.style.borderColor = mode === 'comment' ? '#f59e0b' : '#3b82f6';
     }, true);
@@ -212,7 +221,7 @@ export function designScript(file: string) {
         return;
       }
       if (mode !== 'select') return;
-      select(el === document.documentElement || el === document.body ? null : el);
+      select(isEmpty(el) ? null : el);
     }, true);
     const finishEdit = (commit: boolean) => {
       const el = editing;
@@ -248,6 +257,20 @@ export function designScript(file: string) {
       post({ type: 'oc-d-key', key: e.key, shift: e.shiftKey, mod: e.metaKey || e.ctrlKey, alt: e.altKey });
       if (['+', '=', '-', '0', ' '].includes(e.key) || ((e.metaKey || e.ctrlKey) && e.key === '\\')) e.preventDefault();
     }, true);
+    let panFrom: { x: number; y: number } | null = null;
+    document.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0 || editing || !isEmpty(e.target as Element)) return;
+      panFrom = { x: e.screenX, y: e.screenY };
+      try { document.documentElement.setPointerCapture(e.pointerId); } catch {}
+    }, true);
+    document.addEventListener('pointermove', (e) => {
+      if (!panFrom) return;
+      const dx = e.screenX - panFrom.x, dy = e.screenY - panFrom.y;
+      if (!dx && !dy) return;
+      panFrom = { x: e.screenX, y: e.screenY };
+      post({ type: 'oc-d-pan', dx, dy });
+    }, true);
+    document.addEventListener('pointerup', () => { panFrom = null; }, true);
     document.addEventListener('keyup', (e) => { if (e.key === ' ') post({ type: 'oc-d-keyup', key: ' ' }); }, true);
     addEventListener('wheel', (e) => {
       e.preventDefault();
@@ -391,11 +414,11 @@ export function mountDesign(root: HTMLElement, ctx: ViewCtx): MountedView {
   async function load() {
     viewport.classList.add('loading');
     try {
-      const built = await ctx.preview((file) => `(${designScript.toString()})(${JSON.stringify(file)});`);
+      const built = await ctx.preview((file) => `(${designScript.toString()})(${JSON.stringify(file)}, ${ctx.dark});`);
       if (destroyed) { built.revoke(); return; }
       const old = revoke;
       revoke = built.revoke;
-      const f = h('iframe', { class: 'cv-frame', sandbox: 'allow-scripts', src: built.url, title: 'Design canvas', style: { width: `${size.w}px`, height: `${size.h}px` } }) as HTMLIFrameElement;
+      const f = h('iframe', { class: 'cv-frame', sandbox: 'allow-scripts', src: built.url, title: 'Design canvas', allowtransparency: 'true', style: { width: `${size.w}px`, height: `${size.h}px`, colorScheme: 'light' } }) as HTMLIFrameElement;
       f.addEventListener('load', () => setTimeout(() => old?.(), 500), { once: true });
       world.replaceChildren(f);
       frame = f;
@@ -431,6 +454,7 @@ export function mountDesign(root: HTMLElement, ctx: ViewCtx): MountedView {
         break;
       }
       case 'oc-d-key': onKey(d.key, d.shift, d.mod); break;
+      case 'oc-d-pan': moved = true; tx += Number(d.dx) || 0; ty += Number(d.dy) || 0; apply(); break;
       case 'oc-pick': mode = 'select'; drawBar(); setTimeout(() => void loadThreads(), 2500); break;
       case 'oc-d-keyup': if (d.key === ' ') { spaceHeld = false; shield.hidden = mode !== 'hand'; } break;
       case 'oc-d-reveal': {

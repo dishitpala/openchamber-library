@@ -1,9 +1,9 @@
 // src/service/main.ts
 import { createServer } from "node:http";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { mkdir, readFile, writeFile, readdir, stat, rm, rename, chmod } from "node:fs/promises";
-import { dirname, join, relative, resolve, sep, extname } from "node:path";
-import { homedir } from "node:os";
+import { mkdir, readFile as readFile2, writeFile, readdir, stat, rm, rename, chmod } from "node:fs/promises";
+import { dirname, join as join2, relative, resolve, sep, extname } from "node:path";
+import { homedir as homedir2 } from "node:os";
 import { fileURLToPath } from "node:url";
 
 // node_modules/@openchamber/sdk/dist/scrollbar-style.js
@@ -82,8 +82,79 @@ var GUEST_SESSION_EVENT_TYPES = [
   "session-archived",
   "session-deleted"
 ];
+var SESSION_EVENTS_WIRE_VERSION = 1;
 var SESSION_EVENTS_IDLE_MS = 10 * 6e4;
 var EVENT_TYPES = new Set(GUEST_SESSION_EVENT_TYPES);
+var isGuestSessionEventType = (value) => EVENT_TYPES.has(value);
+var readSessionEventRequest = (body) => {
+  let wire;
+  try {
+    const parsed = JSON.parse(body);
+    if (Object(parsed) !== parsed || parsed === null)
+      return null;
+    wire = parsed;
+  } catch {
+    return null;
+  }
+  const { v, requestId, event, content } = wire;
+  if (v !== SESSION_EVENTS_WIRE_VERSION)
+    return null;
+  if (String(requestId) !== requestId || requestId.length === 0)
+    return null;
+  if (Object(event) !== event || event === void 0)
+    return null;
+  const { id, type, at, session, project, linked, permission, question } = event;
+  if (String(id) !== id || id.length === 0)
+    return null;
+  if (String(type) !== type || !isGuestSessionEventType(type))
+    return null;
+  if (!Number.isFinite(at))
+    return null;
+  if (Object(session) !== session || session === void 0)
+    return null;
+  const sessionId = session.id;
+  if (String(sessionId) !== sessionId || sessionId.length === 0)
+    return null;
+  const parentId = session.parentId;
+  if (parentId !== null && (String(parentId) !== parentId || parentId.length === 0))
+    return null;
+  if (Object(project) !== project || project === void 0)
+    return null;
+  const directory = project.directory;
+  if (directory !== null && (String(directory) !== directory || directory.length === 0))
+    return null;
+  if (!Array.isArray(linked))
+    return null;
+  const request = {
+    v: SESSION_EVENTS_WIRE_VERSION,
+    requestId,
+    event: { id, type, at: Number(at), session: { id: sessionId, parentId }, project: { directory }, linked }
+  };
+  if (permission !== void 0) {
+    if (Object(permission) !== permission)
+      return null;
+    const permissionRequestId = permission.requestId;
+    if (String(permissionRequestId) !== permissionRequestId || permissionRequestId.length === 0)
+      return null;
+    request.event.permission = { requestId: permissionRequestId };
+  }
+  if (question !== void 0) {
+    if (Object(question) !== question)
+      return null;
+    const { kind, id: questionId } = question;
+    if (kind !== "form" && kind !== "page")
+      return null;
+    if (String(questionId) !== questionId || questionId.length === 0)
+      return null;
+    request.event.question = { kind, id: questionId };
+  }
+  if (content !== void 0) {
+    if (Object(content) !== content || content.type !== type)
+      return null;
+    request.content = content;
+  }
+  return request;
+};
 
 // node_modules/@openchamber/sdk/dist/service-host.js
 var SERVICE_HOST_PATH = "/service/call";
@@ -263,8 +334,8 @@ function designTemplate(name) {
       --title-size: 34px;
     }
     body { margin: 0; font-family: Inter, system-ui, sans-serif; color: var(--ink); }
-    main[data-oc-canvas] { display: flex; gap: 64px; align-items: flex-start; padding: 64px; background: #f0eee9; min-height: 100vh; box-sizing: border-box; }
-    section[data-artboard] { flex: none; background: var(--paper); box-shadow: 0 1px 3px rgb(0 0 0 / .08); overflow: hidden; }
+    main[data-oc-canvas] { display: flex; gap: 64px; align-items: flex-start; padding: 64px; box-sizing: border-box; }
+    section[data-artboard] { flex: none; background: var(--paper); box-shadow: 0 0 0 1px rgb(0 0 0 / .08), 0 8px 30px rgb(0 0 0 / .12); overflow: hidden; }
     .screen { padding: var(--space); display: flex; flex-direction: column; gap: calc(var(--space) * .66); }
     .screen h1 { font-size: var(--title-size); line-height: 1.1; margin: 48px 0 0; letter-spacing: -.02em; }
     .screen p { margin: 0; color: #6b675f; line-height: 1.5; }
@@ -327,7 +398,7 @@ function kindRules(tags) {
   }
   if (tags.includes("design")) {
     return [
-      '- This is a Design. Keep each screen as <section data-artboard="Name" style="width:\u2026px;height:\u2026px"> inside <main data-oc-canvas>.',
+      '- This is a Design: only the screens matter, with nothing drawn around them (no page background, titles or notes outside the screens). Keep each screen as <section data-artboard="Name" style="width:\u2026px;height:\u2026px"> inside <main data-oc-canvas>.',
       "- Put the values a person may want to tweak (colours, spacing, radius, type sizes) in CSS custom properties on :root and use them in the rules. The Library shows them as adjustment controls.",
       "- Keep it self-contained: no CDNs, inline SVG for icons."
     ];
@@ -335,22 +406,182 @@ function kindRules(tags) {
   return [];
 }
 
+// src/service/chat.ts
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { homedir } from "node:os";
+var OC_URL = process.env.OPENCHAMBER_OPENCODE_URL ?? "";
+var TOKEN = process.env.OPENCHAMBER_SERVICE_TOKEN ?? "";
+var canReadOpenCode = () => Boolean(OC_URL && TOKEN);
+async function ocGet(path, query) {
+  if (!canReadOpenCode()) throw Object.assign(new Error("OpenCode access is not approved for this extension."), { status: 503 });
+  const url = new URL(OC_URL.replace(/\/+$/, "") + path);
+  for (const [k, v] of Object.entries(query ?? {})) url.searchParams.set(k, v);
+  const res = await fetch(url, { headers: { authorization: `Bearer ${TOKEN}`, accept: "application/json" }, redirect: "manual" });
+  if (!res.ok) throw Object.assign(new Error(`OpenCode answered ${res.status}`), { status: res.status });
+  return res.json();
+}
+var modelKey = (m) => m?.providerID && m.id ? `${m.providerID}/${m.id}` : "";
+async function sessionModel(sessionId) {
+  try {
+    const r = await ocGet(`/api/session/${encodeURIComponent(sessionId)}`);
+    const info = r?.data ?? r;
+    if (info?.model) return modelKey(info.model);
+  } catch {
+  }
+  try {
+    const r = await ocGet(`/api/session/${encodeURIComponent(sessionId)}/message`, { type: "assistant", order: "desc", limit: "1" });
+    return modelKey(r?.data?.[0]?.model);
+  } catch {
+  }
+  return "";
+}
+var PREAMBLE_END = "\n\nRequest:\n";
+function toolTarget(input) {
+  if (!input || typeof input === "string") return null;
+  const v = input.filePath ?? input.path ?? input.file ?? input.pattern ?? input.url ?? input.query ?? input.description;
+  if (typeof v !== "string") return null;
+  return v.replace(/^.*\/(?=[^/]+\/[^/]+$)/, "").slice(0, 120);
+}
+var ms = (v) => typeof v === "number" ? v : typeof v === "string" ? Date.parse(v) || 0 : 0;
+async function transcript(sessionId) {
+  const items = [];
+  let cursor;
+  const raw = [];
+  for (let page = 0; page < 5; page++) {
+    const r = await ocGet(`/api/session/${encodeURIComponent(sessionId)}/message`, { limit: "200", order: "asc", ...cursor ? { cursor } : {} });
+    raw.push(...r?.data ?? []);
+    cursor = r?.cursor?.next;
+    if (!cursor || !(r?.data ?? []).length) break;
+  }
+  for (const m of raw) {
+    const at = ms(m.time?.created);
+    if (m.type === "user") {
+      let text = String(m.text ?? "");
+      const cut = text.indexOf(PREAMBLE_END);
+      if (cut >= 0 && text.startsWith("You are helping edit the artifact")) text = text.slice(cut + PREAMBLE_END.length);
+      items.push({ id: m.id, role: "user", text, at });
+    } else if (m.type === "assistant") {
+      const parts = [];
+      for (const c of m.content ?? []) {
+        if (c.type === "text" && c.text?.trim()) parts.push({ kind: "text", text: c.text });
+        else if (c.type === "reasoning" && c.text?.trim()) parts.push({ kind: "reasoning", text: c.text, done: Boolean(c.time?.completed) || Boolean(m.time?.completed) });
+        else if (c.type === "tool") {
+          parts.push({ kind: "tool", tool: { name: String(c.name), status: String(c.state?.status ?? "running"), target: toolTarget(c.state?.input), ...c.state?.status === "error" ? { error: String(c.state?.error?.message ?? "failed").slice(0, 300) } : {} } });
+        }
+      }
+      items.push({ id: m.id, role: "assistant", at, model: modelKey(m.model), parts, done: Boolean(m.time?.completed), ...m.error ? { error: String(m.error.message ?? m.error.type ?? "Error").slice(0, 500) } : {} });
+    } else if (m.type === "model-switched") {
+      items.push({ id: m.id, role: "note", at, text: `Model: ${modelKey(m.model)}` });
+    } else if (m.type === "compaction" && m.status === "completed") {
+      items.push({ id: m.id, role: "note", at, text: "Earlier messages were summarised to save space" });
+    }
+  }
+  return items;
+}
+function carryOver(items, max = 8) {
+  const lines = [];
+  for (const it of items.slice(-max)) {
+    if (it.role === "user") lines.push(`User: ${it.text.slice(0, 1500)}`);
+    else if (it.role === "assistant") {
+      const text = it.parts.filter((p) => p.kind === "text").map((p) => p.text).join("\n").trim();
+      if (text) lines.push(`Assistant: ${text.slice(0, 1500)}`);
+    }
+  }
+  return lines.join("\n\n");
+}
+function stripJsonc(text) {
+  return text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:"'])\/\/.*$/gm, "$1").replace(/,(\s*[}\]])/g, "$1");
+}
+async function readOpenCodeConfig() {
+  const dir = join(homedir(), ".config", "opencode");
+  for (const f of ["opencode.jsonc", "opencode.json", "config.json"]) {
+    const text = await readFile(join(dir, f), "utf8").catch(() => null);
+    if (!text) continue;
+    try {
+      return JSON.parse(stripJsonc(text));
+    } catch {
+    }
+  }
+  return null;
+}
+var modelsCache = null;
+async function listModels() {
+  if (modelsCache && Date.now() - modelsCache.at < 6e4) return modelsCache.value;
+  const out = /* @__PURE__ */ new Map();
+  const cfg = await readOpenCodeConfig();
+  const providers = cfg?.providers ?? cfg?.provider ?? {};
+  for (const [pid, p] of Object.entries(providers)) {
+    for (const [mid, m] of Object.entries(p?.models ?? {})) {
+      out.set(`${pid}/${mid}`, { value: `${pid}/${mid}`, label: String(m?.name ?? mid), provider: String(p?.name ?? pid), source: "config" });
+    }
+  }
+  try {
+    const r = await ocGet("/api/session", { limit: "100" });
+    for (const s of r?.data ?? []) {
+      const key = modelKey(s.model);
+      if (!key || out.has(key)) continue;
+      const [pid, ...rest] = key.split("/");
+      out.set(key, { value: key, label: rest.join("/"), provider: pid, source: "recent" });
+    }
+  } catch {
+  }
+  const defaultModel = typeof cfg?.model === "string" ? cfg.model : "";
+  if (defaultModel && !out.has(defaultModel)) {
+    const [pid, ...rest] = defaultModel.split("/");
+    out.set(defaultModel, { value: defaultModel, label: rest.join("/"), provider: pid, source: "config" });
+  }
+  const value = { defaultModel, models: [...out.values()] };
+  modelsCache = { at: Date.now(), value };
+  return value;
+}
+var asks = /* @__PURE__ */ new Map();
+var asksFor = (sessionId) => asks.get(sessionId) ?? [];
+var clearAsks = (sessionId) => asks.delete(sessionId);
+function dropAsk(sessionId, id) {
+  const left = asksFor(sessionId).filter((a) => (a.kind === "permission" ? a.requestId : a.id) !== id);
+  if (left.length) asks.set(sessionId, left);
+  else asks.delete(sessionId);
+}
+function onSessionEvent(body, known) {
+  const req = readSessionEventRequest(body);
+  if (!req) return { result: { ok: false, error: "bad request" } };
+  const { event, content } = req;
+  const sid = event.session.id;
+  if (!known(sid)) return { result: { ok: true } };
+  const at = event.at || Date.now();
+  if (event.type === "permission-asked" && event.permission) {
+    const c = content?.type === "permission-asked" ? content : null;
+    const list = asksFor(sid).filter((a) => !(a.kind === "permission" && a.requestId === event.permission.requestId));
+    asks.set(sid, [...list, { kind: "permission", requestId: event.permission.requestId, action: c?.action ?? "Run a tool", resources: c?.resources ?? [], message: c?.message ?? null, at }]);
+  } else if (event.type === "question-asked" && event.question) {
+    const c = content?.type === "question-asked" ? content.ask : null;
+    const list = asksFor(sid).filter((a) => a.kind === "permission" || a.id !== event.question.id);
+    if (c?.kind === "form") list.push({ kind: "form", id: c.id, title: c.title, fields: c.fields, at });
+    else list.push({ kind: "page", id: event.question.id, title: c?.title ?? "The agent is waiting for you", at });
+    asks.set(sid, list);
+  } else if (event.type === "turn-finished" || event.type === "turn-failed") {
+    clearAsks(sid);
+  }
+  return { result: { ok: true }, sessionId: sid };
+}
+
 // src/service/main.ts
 var PORT = Number(process.env.OPENCHAMBER_SERVICE_PORT);
-var TOKEN = process.env.OPENCHAMBER_SERVICE_TOKEN ?? "";
-var DATA_DIR = process.env.OPENCHAMBER_SERVICE_DATA_DIR ?? join(homedir(), ".openchamber-artifacts");
-var CONFIG_FILE = join(DATA_DIR, "config.json");
-var STATE_FILE = join(DATA_DIR, "state.json");
+var TOKEN2 = process.env.OPENCHAMBER_SERVICE_TOKEN ?? "";
+var DATA_DIR = process.env.OPENCHAMBER_SERVICE_DATA_DIR ?? join2(homedir2(), ".openchamber-artifacts");
+var CONFIG_FILE = join2(DATA_DIR, "config.json");
+var STATE_FILE = join2(DATA_DIR, "state.json");
 var host = createServiceHost({ env: process.env });
 var defaultConfig = () => ({
   serverUrl: "",
   apiKey: "",
-  workspaceDir: join(homedir(), "Artifacts"),
+  workspaceDir: join2(homedir2(), "Artifacts"),
   projectId: ""
 });
 async function readJson(file, fallback) {
   try {
-    return { ...fallback, ...JSON.parse(await readFile(file, "utf8")) };
+    return { ...fallback, ...JSON.parse(await readFile2(file, "utf8")) };
   } catch {
     return fallback;
   }
@@ -376,17 +607,17 @@ var saveConfig = () => writeJson(CONFIG_FILE, config, true);
 var THEME_ID = "ember-dark";
 var LEGACY_THEME_IDS = ["claude-desktop-dark"];
 var PACKAGE_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-var THEME_SOURCE = join(PACKAGE_DIR, "themes", `${THEME_ID}.json`);
-var THEMES_DIR = join(process.env.OPENCHAMBER_DATA_DIR ? resolve(process.env.OPENCHAMBER_DATA_DIR) : join(homedir(), ".config", "openchamber"), "themes");
-var THEME_TARGET = join(THEMES_DIR, `${THEME_ID}.json`);
-var THEME_DISMISSED = join(DATA_DIR, "theme-dismissed");
-var THEME_AUTO = join(DATA_DIR, "theme-auto-installed");
+var THEME_SOURCE = join2(PACKAGE_DIR, "themes", `${THEME_ID}.json`);
+var THEMES_DIR = join2(process.env.OPENCHAMBER_DATA_DIR ? resolve(process.env.OPENCHAMBER_DATA_DIR) : join2(homedir2(), ".config", "openchamber"), "themes");
+var THEME_TARGET = join2(THEMES_DIR, `${THEME_ID}.json`);
+var THEME_DISMISSED = join2(DATA_DIR, "theme-dismissed");
+var THEME_AUTO = join2(DATA_DIR, "theme-auto-installed");
 var sha = (text) => createHash("sha256").update(text).digest("hex");
 async function themeStatus() {
-  const bundled = await readFile(THEME_SOURCE, "utf8");
-  const installed = await readFile(THEME_TARGET, "utf8").catch(() => null);
+  const bundled = await readFile2(THEME_SOURCE, "utf8");
+  const installed = await readFile2(THEME_TARGET, "utf8").catch(() => null);
   const dismissed = await stat(THEME_DISMISSED).then(() => true, () => false);
-  const auto = await readFile(THEME_AUTO, "utf8").then((t) => t.trim(), () => "");
+  const auto = await readFile2(THEME_AUTO, "utf8").then((t) => t.trim(), () => "");
   const name = JSON.parse(bundled).metadata?.name ?? THEME_ID;
   return {
     name,
@@ -399,8 +630,8 @@ async function themeStatus() {
 }
 async function removeLegacyThemes() {
   for (const id of LEGACY_THEME_IDS) {
-    const file = join(THEMES_DIR, `${id}.json`);
-    const text = await readFile(file, "utf8").catch(() => null);
+    const file = join2(THEMES_DIR, `${id}.json`);
+    const text = await readFile2(file, "utf8").catch(() => null);
     if (!text) continue;
     try {
       if (JSON.parse(text)?.metadata?.id === id) await rm(file, { force: true });
@@ -411,11 +642,11 @@ async function removeLegacyThemes() {
 async function autoInstallTheme() {
   await removeLegacyThemes();
   try {
-    const bundled = await readFile(THEME_SOURCE, "utf8");
+    const bundled = await readFile2(THEME_SOURCE, "utf8");
     const hash = sha(bundled);
-    const done = await readFile(THEME_AUTO, "utf8").then((t) => t.trim(), () => "");
+    const done = await readFile2(THEME_AUTO, "utf8").then((t) => t.trim(), () => "");
     if (done === hash) return;
-    const installed = await readFile(THEME_TARGET, "utf8").catch(() => null);
+    const installed = await readFile2(THEME_TARGET, "utf8").catch(() => null);
     if (installed !== bundled) await installTheme();
     await mkdir(DATA_DIR, { recursive: true });
     await writeFile(THEME_AUTO, hash);
@@ -425,7 +656,7 @@ async function autoInstallTheme() {
   }
 }
 async function installTheme() {
-  const bundled = await readFile(THEME_SOURCE, "utf8");
+  const bundled = await readFile2(THEME_SOURCE, "utf8");
   JSON.parse(bundled);
   await mkdir(THEMES_DIR, { recursive: true });
   const tmp = `${THEME_TARGET}.${randomUUID()}.tmp`;
@@ -492,7 +723,7 @@ function slugify(name) {
   return name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 48) || "artifact";
 }
 function expandHome(p) {
-  return p.startsWith("~/") ? join(homedir(), p.slice(2)) : p;
+  return p.startsWith("~/") ? join2(homedir2(), p.slice(2)) : p;
 }
 function safeJoin(root, rel) {
   const clean = rel.replace(/\\/g, "/").replace(/^\/+/, "");
@@ -512,7 +743,7 @@ async function walk(root, base = root) {
   const out = [];
   for (const entry of entries) {
     if (IGNORED.has(entry.name)) continue;
-    const full = join(base, entry.name);
+    const full = join2(base, entry.name);
     if (entry.isDirectory()) out.push(...await walk(root, full));
     else if (entry.isFile()) out.push(relative(root, full).split(sep).join("/"));
   }
@@ -529,7 +760,7 @@ async function workStatus(artifactId) {
   const paths = await walk(work.dir);
   const files = [];
   for (const path of paths) {
-    const bytes = new Uint8Array(await readFile(safeJoin(work.dir, path)));
+    const bytes = new Uint8Array(await readFile2(safeJoin(work.dir, path)));
     const base = work.baseFiles[path];
     files.push({ path, size: bytes.byteLength, status: base === void 0 ? "added" : base === sha256(bytes) ? "same" : "modified" });
   }
@@ -563,7 +794,7 @@ async function checkout(artifactId, opts) {
       throw new HttpError(409, "The working copy has unpublished changes. Publish them or discard them first.", "DIRTY");
     }
   }
-  const dir = existing?.dir ?? join(expandHome(config.workspaceDir), `${slugify(artifact.name)}-${artifactId.replace(/^art_/, "").slice(0, 8)}`);
+  const dir = existing?.dir ?? join2(expandHome(config.workspaceDir), `${slugify(artifact.name)}-${artifactId.replace(/^art_/, "").slice(0, 8)}`);
   await rm(dir, { recursive: true, force: true });
   await mkdir(dir, { recursive: true });
   const baseFiles = {};
@@ -626,7 +857,7 @@ async function uploadDirectory(dir, entryPath, routingMode, projectId, target) {
   }
   const files = [];
   for (const path of paths) {
-    const bytes = new Uint8Array(await readFile(safeJoin(dir, path)));
+    const bytes = new Uint8Array(await readFile2(safeJoin(dir, path)));
     files.push({ path, bytes, sha: sha256(bytes) });
   }
   const plan = await api("POST", "/api/v1/uploads", {
@@ -664,10 +895,10 @@ async function publish(artifactId) {
   return committed;
 }
 async function createArtifact(name, tags) {
-  const dir = join(expandHome(config.workspaceDir), `${slugify(name)}-new-${randomBytes(3).toString("hex")}`);
+  const dir = join2(expandHome(config.workspaceDir), `${slugify(name)}-new-${randomBytes(3).toString("hex")}`);
   await mkdir(dir, { recursive: true });
   const html = templateFor(name, tags);
-  await writeFile(join(dir, "index.html"), html);
+  await writeFile(join2(dir, "index.html"), html);
   const { committed, files } = await uploadDirectory(dir, "index.html", "static", null, {
     kind: "new_artifact",
     name,
@@ -701,17 +932,8 @@ function chatContext(artifactId, work, reviewUrl, tags = []) {
     ...kindRules(tags)
   ].filter((l) => l !== null).join("\n");
 }
-async function sendChat(artifactId, text, projectId) {
+async function startChat(artifactId, text, model, projectId, earlier) {
   const work = workOf(artifactId);
-  const existing = state.chats[artifactId];
-  if (existing) {
-    try {
-      await host.sessions.send(existing, text);
-      return { sessionId: existing, started: false };
-    } catch (error) {
-      if (error.status !== 404 && !/not.?found/i.test(String(error.message))) throw error;
-    }
-  }
   let reviewUrl;
   let tags = [];
   try {
@@ -720,29 +942,77 @@ async function sendChat(artifactId, text, projectId) {
     tags = details.artifact?.tags ?? [];
   } catch {
   }
-  const prompt = `${chatContext(artifactId, work, reviewUrl, tags)}
+  const context = chatContext(artifactId, work, reviewUrl, tags) + (earlier ? `
+
+Earlier in this conversation (with another model):
+${earlier}` : "");
+  const prompt = `${context}
 
 Request:
 ${text}`;
   const pid = projectId || config.projectId || void 0;
   const started = await host.sessions.start({
-    prompt,
+    prompt: prompt.slice(0, 64e3),
     title: `Artifact: ${work.name}`.slice(0, 120),
     directory: work.dir,
-    ...pid ? { projectId: pid } : {}
+    ...pid ? { projectId: pid } : {},
+    ...model ? { model } : {}
   });
   state.chats[artifactId] = started.sessionId;
+  (state.chatModels ??= {})[artifactId] = model;
   await saveState();
-  return { sessionId: started.sessionId, started: true };
+  return { sessionId: started.sessionId, started: true, switched: Boolean(earlier) };
+}
+async function sendChat(artifactId, text, projectId, model) {
+  workOf(artifactId);
+  const existing = state.chats[artifactId];
+  if (existing) {
+    const current = await sessionModel(existing) || state.chatModels?.[artifactId] || "";
+    if (model !== void 0 && model !== "" && model !== current) {
+      const earlier = canReadOpenCode() ? carryOver(await transcript(existing).catch(() => [])) : "";
+      clearAsks(existing);
+      return startChat(artifactId, text, model, projectId, earlier || " ");
+    }
+    try {
+      await host.sessions.send(existing, text);
+      clearAsks(existing);
+      return { sessionId: existing, started: false, switched: false };
+    } catch (error) {
+      if (error.status !== 404 && !/not.?found/i.test(String(error.message))) throw error;
+    }
+  }
+  return startChat(artifactId, text, model ?? "", projectId);
 }
 async function chatStatus(artifactId) {
   const sessionId = state.chats[artifactId];
-  if (!sessionId) return { sessionId: null, status: null, reply: null };
-  const [status, reply] = await Promise.all([
+  if (!sessionId) return { sessionId: null, status: null, reply: null, asks: [], model: state.chatModels?.[artifactId] ?? "", transcript: canReadOpenCode() };
+  const [status, model] = await Promise.all([
     host.sessions.status(sessionId).then((s) => s.status).catch(() => null),
-    host.sessions.lastReply(sessionId).then((r) => r.reply).catch(() => null)
+    sessionModel(sessionId)
   ]);
-  return { sessionId, status, reply };
+  if (status !== "waiting") clearAsks(sessionId);
+  const reply = canReadOpenCode() ? null : await host.sessions.lastReply(sessionId).then((r) => r.reply).catch(() => null);
+  return { sessionId, status, reply, asks: asksFor(sessionId), model: model || state.chatModels?.[artifactId] || "", transcript: canReadOpenCode() };
+}
+async function answerAsk(artifactId, body) {
+  const sessionId = state.chats[artifactId];
+  if (!sessionId) throw new HttpError(404, "No conversation for this artifact.");
+  try {
+    if (body.kind === "permission") {
+      await host.sessions.answerPermission(sessionId, body.requestId, { decision: body.decision === "allow" ? "allow" : "deny", ...body.message ? { message: body.message.slice(0, 2e3) } : {} });
+      dropAsk(sessionId, body.requestId);
+    } else {
+      await host.sessions.answerForm(sessionId, body.formId, body.values ?? null, body.message?.slice(0, 2e3));
+      dropAsk(sessionId, body.formId);
+    }
+  } catch (error) {
+    if (error.status === 404) {
+      dropAsk(sessionId, body.kind === "permission" ? body.requestId : body.formId);
+      return { answered: false, settled: true };
+    }
+    throw error;
+  }
+  return { answered: true };
 }
 var previewToken = randomBytes(18).toString("hex");
 var previewPort = 0;
@@ -758,11 +1028,11 @@ var previewServer = createServer(async (req, res) => {
     let full = safeJoin(work.dir, rel);
     let info = await stat(full).catch(() => null);
     if (info?.isDirectory()) {
-      full = join(full, "index.html");
+      full = join2(full, "index.html");
       info = await stat(full).catch(() => null);
     }
     if (!info && work.routingMode === "spa") full = safeJoin(work.dir, work.entryPath);
-    let bytes = await readFile(full);
+    let bytes = await readFile2(full);
     if (url.searchParams.has("print") && /\.html?$/i.test(full)) {
       bytes = Buffer.from(bytes.toString("utf8").replace(/<\/body>/i, '<script>addEventListener("load",()=>setTimeout(()=>print(),300))</script></body>'));
     }
@@ -776,13 +1046,13 @@ previewServer.listen(0, "127.0.0.1", () => {
   if (address && typeof address === "object") previewPort = address.port;
 });
 async function saveDownload(name, bytes) {
-  const dir = join(homedir(), "Downloads");
+  const dir = join2(homedir2(), "Downloads");
   await mkdir(dir, { recursive: true });
   const clean = name.replace(/[\/\\:*?"<>|\u0000-\u001f]+/g, "-").replace(/^\.+/, "").slice(0, 120) || "export";
   const dot = clean.lastIndexOf(".");
   const [stem, ext] = dot > 0 ? [clean.slice(0, dot), clean.slice(dot)] : [clean, ""];
   for (let i = 0; ; i++) {
-    const full = join(dir, i ? `${stem} (${i})${ext}` : clean);
+    const full = join2(dir, i ? `${stem} (${i})${ext}` : clean);
     if (await stat(full).catch(() => null)) continue;
     await writeFile(full, bytes);
     return full;
@@ -802,9 +1072,9 @@ function send(res, status, body) {
 }
 function authorized(req) {
   const header = req.headers.authorization ?? "";
-  const expected = Buffer.from(`Bearer ${TOKEN}`);
+  const expected = Buffer.from(`Bearer ${TOKEN2}`);
   const actual = Buffer.from(header);
-  return TOKEN.length > 0 && actual.length === expected.length && timingSafeEqual(actual, expected);
+  return TOKEN2.length > 0 && actual.length === expected.length && timingSafeEqual(actual, expected);
 }
 async function route(ctx) {
   const { method, parts, query } = ctx;
@@ -862,6 +1132,17 @@ async function route(ctx) {
     if (!body.name?.trim()) throw new HttpError(400, "Name is required.");
     return createArtifact(body.name.trim(), Array.isArray(body.tags) ? body.tags : []);
   }
+  if (a === "session-events" && method === "POST") {
+    const known = new Set(Object.values(state.chats));
+    const out = onSessionEvent((await ctx.body()).toString("utf8"), (sid) => known.has(sid));
+    if (out.sessionId) {
+      const artifactId2 = Object.keys(state.chats).find((k) => state.chats[k] === out.sessionId);
+      void host.emit("chat", { artifactId: artifactId2 ?? null }).catch(() => {
+      });
+    }
+    return out.result;
+  }
+  if (a === "models" && method === "GET") return listModels();
   if (a === "downloads" && !id && method === "PUT") {
     return { path: await saveDownload(query.get("name") ?? "export", new Uint8Array(await ctx.body())) };
   }
@@ -959,7 +1240,7 @@ async function route(ctx) {
     if (c === "file") {
       const work = workOf(artifactId);
       const full = safeJoin(work.dir, query.get("path") ?? "");
-      if (method === "GET") return new Uint8Array(await readFile(full));
+      if (method === "GET") return new Uint8Array(await readFile2(full));
       if (method === "PUT") {
         await mkdir(dirname(full), { recursive: true });
         await writeFile(full, await ctx.body());
@@ -980,14 +1261,22 @@ async function route(ctx) {
     }
   }
   if (b === "publish" && method === "POST") return publish(artifactId);
-  if (b === "chat") {
+  if (b === "chat" && c === "messages" && method === "GET") {
+    const sessionId = state.chats[artifactId];
+    if (!sessionId) return { items: [] };
+    if (!canReadOpenCode()) throw new HttpError(503, "OpenCode access is not approved.", "NO_TRANSCRIPT");
+    return { items: await transcript(sessionId) };
+  }
+  if (b === "chat" && c === "answer" && method === "POST") return answerAsk(artifactId, await ctx.json());
+  if (b === "chat" && !c) {
     if (method === "GET") return chatStatus(artifactId);
     if (method === "POST") {
       const body = await ctx.json();
       if (!body.text?.trim()) throw new HttpError(400, "Message is empty.");
-      return sendChat(artifactId, body.text.trim(), body.projectId);
+      return sendChat(artifactId, body.text.trim(), body.projectId, typeof body.model === "string" ? body.model : void 0);
     }
     if (method === "DELETE") {
+      if (state.chats[artifactId]) clearAsks(state.chats[artifactId]);
       delete state.chats[artifactId];
       await saveState();
       return { forgotten: true };

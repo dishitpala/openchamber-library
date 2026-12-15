@@ -10,6 +10,7 @@ import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { createServiceHost } from '@openchamber/sdk';
 import { templateFor, kindRules } from './templates';
+import { canReadOpenCode, sessionModel, transcript, carryOver, listModels, asksFor, clearAsks, dropAsk, onSessionEvent, type AnswerBody } from './chat';
 
 const PORT = Number(process.env.OPENCHAMBER_SERVICE_PORT);
 const TOKEN = process.env.OPENCHAMBER_SERVICE_TOKEN ?? '';
@@ -33,7 +34,7 @@ type WorkCopy = {
   baseFiles: Record<string, string>; // path -> sha256 at checkout / last publish
 };
 type Meta = { pinned?: boolean; archived?: boolean; name?: string; openedAt?: number };
-type State = { works: Record<string, WorkCopy>; chats: Record<string, string>; meta?: Record<string, Meta> };
+type State = { works: Record<string, WorkCopy>; chats: Record<string, string>; chatModels?: Record<string, string>; meta?: Record<string, Meta> };
 
 const defaultConfig = (): Config => ({
   serverUrl: '',
@@ -419,18 +420,8 @@ function chatContext(artifactId: string, work: WorkCopy, reviewUrl: string | und
     .join('\n');
 }
 
-async function sendChat(artifactId: string, text: string, projectId?: string) {
+async function startChat(artifactId: string, text: string, model: string, projectId?: string, earlier?: string) {
   const work = workOf(artifactId);
-  const existing = state.chats[artifactId];
-  if (existing) {
-    try {
-      await host.sessions.send(existing, text);
-      return { sessionId: existing, started: false };
-    } catch (error) {
-      // The session may have been deleted; start a new one below.
-      if ((error as { status?: number }).status !== 404 && !/not.?found/i.test(String((error as Error).message))) throw error;
-    }
-  }
   let reviewUrl: string | undefined;
   let tags: string[] = [];
   try {
@@ -440,27 +431,79 @@ async function sendChat(artifactId: string, text: string, projectId?: string) {
   } catch {
     /* optional */
   }
-  const prompt = `${chatContext(artifactId, work, reviewUrl, tags)}\n\nRequest:\n${text}`;
+  const context = chatContext(artifactId, work, reviewUrl, tags) + (earlier ? `\n\nEarlier in this conversation (with another model):\n${earlier}` : '');
+  const prompt = `${context}\n\nRequest:\n${text}`;
   const pid = projectId || config.projectId || undefined;
   const started = await host.sessions.start({
-    prompt,
+    prompt: prompt.slice(0, 64000),
     title: `Artifact: ${work.name}`.slice(0, 120),
     directory: work.dir,
     ...(pid ? { projectId: pid } : {}),
+    ...(model ? { model } : {}),
   });
   state.chats[artifactId] = started.sessionId;
+  (state.chatModels ??= {})[artifactId] = model;
   await saveState();
-  return { sessionId: started.sessionId, started: true };
+  return { sessionId: started.sessionId, started: true, switched: Boolean(earlier) };
+}
+
+/** `model`: undefined keeps the conversation's model; '' is OpenCode's default; else provider/model. */
+async function sendChat(artifactId: string, text: string, projectId?: string, model?: string) {
+  workOf(artifactId);
+  const existing = state.chats[artifactId];
+  if (existing) {
+    const current = (await sessionModel(existing)) || state.chatModels?.[artifactId] || '';
+    // A session's model is fixed by how it was started; another model needs a new session.
+    if (model !== undefined && model !== '' && model !== current) {
+      const earlier = canReadOpenCode() ? carryOver(await transcript(existing).catch(() => [])) : '';
+      clearAsks(existing);
+      return startChat(artifactId, text, model, projectId, earlier || ' ');
+    }
+    try {
+      await host.sessions.send(existing, text);
+      clearAsks(existing);
+      return { sessionId: existing, started: false, switched: false };
+    } catch (error) {
+      // The session may have been deleted; start a new one below.
+      if ((error as { status?: number }).status !== 404 && !/not.?found/i.test(String((error as Error).message))) throw error;
+    }
+  }
+  return startChat(artifactId, text, model ?? '', projectId);
 }
 
 async function chatStatus(artifactId: string) {
   const sessionId = state.chats[artifactId];
-  if (!sessionId) return { sessionId: null, status: null, reply: null };
-  const [status, reply] = await Promise.all([
+  if (!sessionId) return { sessionId: null, status: null, reply: null, asks: [], model: state.chatModels?.[artifactId] ?? '', transcript: canReadOpenCode() };
+  const [status, model] = await Promise.all([
     host.sessions.status(sessionId).then((s) => s.status).catch(() => null),
-    host.sessions.lastReply(sessionId).then((r) => r.reply).catch(() => null),
+    sessionModel(sessionId),
   ]);
-  return { sessionId, status, reply };
+  // Answered in the app or on another device: nothing waits any more.
+  if (status !== 'waiting') clearAsks(sessionId);
+  const reply = canReadOpenCode() ? null : await host.sessions.lastReply(sessionId).then((r) => r.reply).catch(() => null);
+  return { sessionId, status, reply, asks: asksFor(sessionId), model: model || state.chatModels?.[artifactId] || '', transcript: canReadOpenCode() };
+}
+
+async function answerAsk(artifactId: string, body: AnswerBody) {
+  const sessionId = state.chats[artifactId];
+  if (!sessionId) throw new HttpError(404, 'No conversation for this artifact.');
+  try {
+    if (body.kind === 'permission') {
+      await host.sessions.answerPermission(sessionId, body.requestId, { decision: body.decision === 'allow' ? 'allow' : 'deny', ...(body.message ? { message: body.message.slice(0, 2000) } : {}) });
+      dropAsk(sessionId, body.requestId);
+    } else {
+      await host.sessions.answerForm(sessionId, body.formId, body.values ?? null, body.message?.slice(0, 2000));
+      dropAsk(sessionId, body.formId);
+    }
+  } catch (error) {
+    // Already settled somewhere else.
+    if ((error as { status?: number }).status === 404) {
+      dropAsk(sessionId, body.kind === 'permission' ? body.requestId : body.formId);
+      return { answered: false, settled: true };
+    }
+    throw error;
+  }
+  return { answered: true };
 }
 
 // ---------------------------------------------------------------- live preview server (for the browser panel)
@@ -603,6 +646,17 @@ async function route(ctx: Ctx): Promise<unknown> {
     return createArtifact(body.name.trim(), Array.isArray(body.tags) ? body.tags : []);
   }
 
+  if (a === 'session-events' && method === 'POST') {
+    const known = new Set(Object.values(state.chats));
+    const out = onSessionEvent((await ctx.body()).toString('utf8'), (sid) => known.has(sid));
+    if (out.sessionId) {
+      const artifactId = Object.keys(state.chats).find((k) => state.chats[k] === out.sessionId);
+      void host.emit('chat', { artifactId: artifactId ?? null }).catch(() => {});
+    }
+    return out.result;
+  }
+  if (a === 'models' && method === 'GET') return listModels();
+
   // Save an export (made by the page) into the Downloads folder.
   if (a === 'downloads' && !id && method === 'PUT') {
     return { path: await saveDownload(query.get('name') ?? 'export', new Uint8Array(await ctx.body())) };
@@ -734,14 +788,22 @@ async function route(ctx: Ctx): Promise<unknown> {
   if (b === 'publish' && method === 'POST') return publish(artifactId);
 
   // chat
-  if (b === 'chat') {
+  if (b === 'chat' && c === 'messages' && method === 'GET') {
+    const sessionId = state.chats[artifactId];
+    if (!sessionId) return { items: [] };
+    if (!canReadOpenCode()) throw new HttpError(503, 'OpenCode access is not approved.', 'NO_TRANSCRIPT');
+    return { items: await transcript(sessionId) };
+  }
+  if (b === 'chat' && c === 'answer' && method === 'POST') return answerAsk(artifactId, await ctx.json());
+  if (b === 'chat' && !c) {
     if (method === 'GET') return chatStatus(artifactId);
     if (method === 'POST') {
       const body = await ctx.json();
       if (!body.text?.trim()) throw new HttpError(400, 'Message is empty.');
-      return sendChat(artifactId, body.text.trim(), body.projectId);
+      return sendChat(artifactId, body.text.trim(), body.projectId, typeof body.model === 'string' ? body.model : undefined);
     }
     if (method === 'DELETE') {
+      if (state.chats[artifactId]) clearAsks(state.chats[artifactId]);
       delete state.chats[artifactId];
       await saveState();
       return { forgotten: true };

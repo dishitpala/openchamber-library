@@ -17,7 +17,7 @@ import { mountDesign } from './design';
 import { openShareDialog, saveExport, saveZip, slug, htmlToMarkdown, htmlToText, htmlToWord, type AccessSetting } from './share';
 import type { MountedView, ViewCtx, Thread, Reply } from './view';
 import { DOC_STYLE } from '../service/templates';
-import { h, fill, icon, iconButton, confirmDialog, textDialog, openMenu, markdown, timeAgo, hueOf, initials, type Child } from './kit';
+import { h, fill, icon, iconButton, confirmDialog, textDialog, openMenu, markdown, timeAgo, hueOf, initials, type Child, type MenuItem } from './kit';
 
 // ================================================================== types
 
@@ -38,7 +38,7 @@ type Details = {
 type Version = { version: { id: string; number: number; createdAt: string; publisherPrincipalId: string }; links: { review: string } };
 type Picked = { file: string; selector: string; tag: string; text: string; html: string; point: { x: number; y: number } };
 type Annotation = Picked & { comment: string };
-type ChatMsg = { role: 'user' | 'agent'; text: string; at: number; notes?: { tag: string; label: string; comment: string }[] };
+type ChatMsg = { role: 'user' | 'agent'; text: string; at: number; sent?: string; notes?: { tag: string; label: string; comment: string }[] };
 type Tab = 'doc' | 'canvas' | 'preview' | 'code' | 'comments' | 'versions';
 
 // ================================================================== state
@@ -64,7 +64,7 @@ const ui = {
   commentFilter: 'open' as 'open' | 'resolved' | 'all',
   commentCounts: new Map<string, number>(), // open threads per artifact
   versionCount: 0,
-  chat: { sessionId: null as string | null, status: null as string | null, reply: null as string | null, sending: false },
+  chat: emptyChat(),
   history: new Map<string, ChatMsg[]>(),
   annotations: new Map<string, Annotation[]>(),
   picking: false,
@@ -711,7 +711,8 @@ async function select(id: string) {
   unmountKindView();
   ui.tab = defaultTab(ui.list.find((i) => i.artifact.id === id)?.artifact.tags ?? []);
   void setMeta(id, { opened: true }, false);
-  ui.chat = { sessionId: null, status: null, reply: null, sending: false };
+  ui.chat = emptyChat();
+  lastItemsSig = '';
   if (ui.view !== 'detail') {
     ui.view = 'detail';
     if (narrow()) ui.agentOpen = false;
@@ -1673,9 +1674,34 @@ async function newArtifact(kind?: Kind) {
   }
 }
 
-// ================================================================== agent panel
+// ================================================================== agent panel (sidebar chat)
+
+type ChatTool = { name: string; status: string; target: string | null; error?: string };
+type ChatPart = { kind: 'text'; text: string } | { kind: 'reasoning'; text: string; done: boolean } | { kind: 'tool'; tool: ChatTool };
+type ChatItem =
+  | { id: string; role: 'user'; text: string; at: number }
+  | { id: string; role: 'assistant'; at: number; model: string; parts: ChatPart[]; error?: string; done: boolean }
+  | { id: string; role: 'note'; at: number; text: string };
+type FormField = { key: string; type: 'string' | 'number' | 'integer' | 'boolean' | 'multiselect' | 'external'; title: string; description: string | null; required: boolean; options?: { value: string; label: string }[]; custom?: boolean; when?: { key: string; op: 'eq' | 'neq'; value: string | number | boolean }[] };
+type Ask =
+  | { kind: 'permission'; requestId: string; action: string; resources: string[]; message: string | null; at: number }
+  | { kind: 'form'; id: string; title: string; fields: FormField[]; at: number }
+  | { kind: 'page'; id: string; title: string; at: number };
+type ModelOption = { value: string; label: string; provider: string; source: 'config' | 'recent' };
+
+// A function declaration, so `ui` (created at the top of the file) can call it.
+function emptyChat() {
+  return { sessionId: null as string | null, status: null as string | null, reply: null as string | null, sending: false, asks: [] as Ask[], model: '', transcript: true };
+}
+const chatItems = new Map<string, ChatItem[]>();
+const modelChoice = new Map<string, string>(); // artifact -> chosen model for the next message ('' = default)
+let models: { defaultModel: string; models: ModelOption[] } | null = null;
+let preferredModel: string | null = null;
+let asksSig = '';
 
 async function loadHistory(id: string) {
+  if (preferredModel === null) preferredModel = ((await host.storage.get('model').catch(() => undefined)) as string | undefined) ?? '';
+  if (!models) void svc<{ defaultModel: string; models: ModelOption[] }>('GET', '/models').then((m) => { models = m; renderComposerBar(); }).catch(() => {});
   if (ui.history.has(id)) return;
   const saved = (await host.storage.get(`chat:${id}`).catch(() => undefined)) as ChatMsg[] | undefined;
   ui.history.set(id, Array.isArray(saved) ? saved : []);
@@ -1695,18 +1721,122 @@ const SUGGESTIONS: Record<string, string[]> = {
 };
 const suggestionsFor = (tags: string[]) => SUGGESTIONS[tags.includes('doc') ? 'doc' : tags.includes('design') ? 'design' : 'other'];
 
+const busyNow = () => ui.chat.status === 'busy' || ui.chat.sending;
+const statusText = () => ui.chat.sending ? 'Sending…' : ui.chat.status === 'busy' ? 'Working' : ui.chat.status === 'waiting' ? 'Needs your answer' : ui.chat.sessionId ? 'Ready' : 'New conversation';
+
+/** The model the next message uses: the one picked here, else the conversation's, else your last pick, else the default. */
+function nextModel() {
+  const id = ui.selectedId;
+  if (id && modelChoice.has(id)) return modelChoice.get(id)!;
+  if (ui.chat.sessionId) return ui.chat.model;
+  return preferredModel ?? '';
+}
+const modelLabel = (value: string) => {
+  if (!value) return models?.defaultModel ? `Default · ${shortModel(models.defaultModel)}` : 'Default model';
+  return shortModel(value);
+};
+function shortModel(value: string) {
+  const m = models?.models.find((x) => x.value === value);
+  return m?.label ?? value.split('/').slice(1).join('/') ?? value;
+}
+const switching = () => Boolean(ui.chat.sessionId && nextModel() && ui.chat.model && nextModel() !== ui.chat.model);
+
 function renderAgent() {
   const panel = $('#agent');
   if (!panel) return;
-  const c = ui.chat;
-  const busy = c.status === 'busy' || c.sending;
   const draft = (document.getElementById('chat-input') as HTMLTextAreaElement | null)?.value ?? '';
-  const msgs = history();
-  const thread = h('div', { class: 'chat-thread', id: 'chat-thread' });
-  if (!ui.selectedId) {
-    thread.append(h('div', { class: 'chat-empty' }, h('p', { class: 'muted', text: 'Select an artifact to chat about it.' })));
-  } else if (msgs.length === 0 && !busy) {
-    thread.append(h('div', { class: 'chat-empty' },
+  asksSig = '';
+  fill(panel,
+    h('div', { class: 'agent-head', id: 'agent-head' }),
+    h('div', { class: 'chat-thread', id: 'chat-thread' }),
+    ui.selectedId ? h('div', { class: 'chat-asks', id: 'chat-asks' }) : null,
+    ui.selectedId ? renderComposer(draft) : null);
+  renderAgentHead();
+  renderChatThread(true);
+  renderAsks();
+}
+
+function renderAgentHead() {
+  const head = $('#agent-head');
+  if (!head) return;
+  const c = ui.chat;
+  fill(head,
+    h('span', { class: 'agent-mark big' }, icon('sparkle', 15)),
+    h('div', { class: 'agent-title' }, h('strong', { text: 'Agent' }),
+      h('span', { class: `agent-status ${busyNow() ? 'busy' : c.status ?? 'none'}`, text: statusText() })),
+    h('span', { class: 'grow' }),
+    ui.selectedId ? iconButton('plus', 'New conversation', () => forgetChat()) : null,
+    c.sessionId ? iconButton('external', 'Open in OpenChamber', () => void host.openSession(c.sessionId!).catch(toastError)) : null,
+    iconButton('sidebar', 'Hide the agent (A)', () => toggleAgent(false)));
+}
+
+// ---- thread
+
+const TOOL_ICON: Record<string, string> = { read: 'file', write: 'pencil', edit: 'pencil', patch: 'pencil', multiedit: 'pencil', bash: 'code', shell: 'code', glob: 'search', grep: 'search', list: 'folder', webfetch: 'globe', websearch: 'globe', todowrite: 'check', task: 'sparkle' };
+const TOOL_VERB: Record<string, [string, string]> = { read: ['Reading', 'Read'], write: ['Writing', 'Wrote'], edit: ['Editing', 'Edited'], patch: ['Editing', 'Edited'], multiedit: ['Editing', 'Edited'], bash: ['Running', 'Ran'], shell: ['Running', 'Ran'], glob: ['Finding files', 'Found files'], grep: ['Searching', 'Searched'], list: ['Listing', 'Listed'], webfetch: ['Fetching', 'Fetched'], websearch: ['Searching the web', 'Searched the web'], todowrite: ['Planning', 'Updated the plan'], task: ['Delegating', 'Delegated'] };
+
+function toolRow(t: ChatTool) {
+  const running = t.status === 'running' || t.status === 'streaming';
+  const verb = TOOL_VERB[t.name]?.[running ? 0 : 1] ?? t.name;
+  return h('div', { class: `tool-row ${t.status}`, title: t.error ?? `${t.name}${t.target ? ` · ${t.target}` : ''}` },
+    running ? h('span', { class: 'spinner tiny' }) : icon(t.status === 'error' ? 'x' : TOOL_ICON[t.name] ?? 'box', 13),
+    h('span', { class: 'tool-verb', text: verb }),
+    t.target ? h('span', { class: 'tool-target ellipsis', text: t.target }) : null);
+}
+
+function assistantBlock(parts: ChatPart[], model: string, at: number, error?: string) {
+  const body = h('div', { class: 'msg-body' });
+  let tools: ChatTool[] = [];
+  const flushTools = () => {
+    if (!tools.length) return;
+    if (tools.length > 3) {
+      const errs = tools.filter((t) => t.status === 'error').length;
+      body.append(h('details', { class: 'tool-group' },
+        h('summary', {}, icon('chevron', 12), `${tools.length} steps`, errs ? h('span', { class: 'err', text: ` · ${errs} failed` }) : null),
+        ...tools.map(toolRow)));
+    } else body.append(...tools.map(toolRow));
+    tools = [];
+  };
+  for (const p of parts) {
+    if (p.kind === 'tool') { tools.push(p.tool); continue; }
+    flushTools();
+    if (p.kind === 'reasoning') {
+      body.append(h('details', { class: 'think' }, h('summary', {}, icon('chevron', 12), p.done ? 'Thought' : 'Thinking…'), h('div', { class: 'think-text', text: p.text })));
+    } else body.append(markdown(p.text, (u) => void host.openUrl(u)));
+  }
+  flushTools();
+  if (error) body.append(h('div', { class: 'msg-error' }, icon('x', 13), h('span', { text: error })));
+  return h('div', { class: 'msg agent' },
+    h('div', { class: 'msg-who' }, h('span', { class: 'agent-mark' }, icon('sparkle', 12)), 'Agent',
+      model ? h('span', { class: 'msg-model', text: shortModel(model) }) : null,
+      h('span', { class: 'msg-time', text: timeAgo(at) })),
+    body);
+}
+
+function userBlock(text: string, at: number, local?: ChatMsg) {
+  const shown = local?.text || text;
+  const long = shown.length > 420;
+  const bubble = h('div', { class: `bubble ${long ? 'clamped' : ''}`, text: shown });
+  return h('div', { class: 'msg user' },
+    local?.notes?.length ? h('div', { class: 'msg-notes' }, ...local.notes.map((n, i) => h('div', { class: 'note' }, h('span', { class: 'pin', text: String(i + 1) }), h('div', {}, h('div', { class: 'note-el mono', text: `<${n.tag}> ${n.label}` }), h('div', { text: n.comment }))))) : null,
+    shown ? bubble : null,
+    long ? h('button', { class: 'link-btn more-btn', onclick: (e: MouseEvent) => { bubble.classList.toggle('clamped'); (e.currentTarget as HTMLElement).textContent = bubble.classList.contains('clamped') ? 'Show more' : 'Show less'; } }, 'Show more') : null,
+    h('div', { class: 'msg-time', text: timeAgo(at) }));
+}
+
+function renderChatThread(forceBottom = false) {
+  const thread = $('#chat-thread');
+  if (!thread) return;
+  const nearBottom = forceBottom || thread.scrollHeight - thread.scrollTop - thread.clientHeight < 80;
+  const id = ui.selectedId;
+  const local = id ? ui.history.get(id) ?? [] : [];
+  const items: ChatItem[] = id && ui.chat.transcript ? chatItems.get(id) ?? [] : local.map((m, i) => m.role === 'user'
+    ? { id: `l${i}`, role: 'user' as const, text: m.text, at: m.at }
+    : { id: `l${i}`, role: 'assistant' as const, at: m.at, model: '', parts: [{ kind: 'text' as const, text: m.text }], done: true });
+  const out: Node[] = [];
+  if (!id) out.push(h('div', { class: 'chat-empty' }, h('p', { class: 'muted', text: 'Open an artifact to chat about it.' })));
+  else if (!items.length && !busyNow()) {
+    out.push(h('div', { class: 'chat-empty' },
       h('div', { class: 'hero-icon' }, icon('sparkle', 20)),
       h('h3', { text: 'Change it with the agent' }),
       h('p', { class: 'muted', text: ui.details?.artifact.tags.includes('doc')
@@ -1714,25 +1844,170 @@ function renderAgent() {
         : 'Describe a change, or point at an element (P) to comment on it. The agent edits your working copy; you review and publish.' }),
       h('div', { class: 'suggestions' }, ...suggestionsFor(ui.details?.artifact.tags ?? []).map((s) => h('button', { class: 'suggestion', onclick: () => { const i = document.getElementById('chat-input') as HTMLTextAreaElement | null; if (i) { i.value = s; i.focus(); autoGrow(i); } } }, s)))));
   } else {
-    for (const m of msgs) {
-      if (m.role === 'user') {
-        thread.append(h('div', { class: 'msg user' },
-          m.notes?.length ? h('div', { class: 'msg-notes' }, ...m.notes.map((n, i) => h('div', { class: 'note' }, h('span', { class: 'pin', text: String(i + 1) }), h('div', {}, h('div', { class: 'note-el mono', text: `<${n.tag}> ${n.label}` }), h('div', { text: n.comment }))))) : null,
-          m.text ? h('div', { class: 'bubble', text: m.text }) : null,
-          h('div', { class: 'msg-time', text: timeAgo(m.at) })));
-      } else {
-        thread.append(h('div', { class: 'msg agent' },
-          h('div', { class: 'msg-who' }, h('span', { class: 'agent-mark' }, icon('sparkle', 12)), 'Agent', h('span', { class: 'msg-time', text: timeAgo(m.at) })),
-          markdown(m.text, (u) => void host.openUrl(u))));
+    // Consecutive assistant messages read as one reply.
+    let group: { parts: ChatPart[]; model: string; at: number; error?: string } | null = null;
+    const flush = () => { if (group) out.push(assistantBlock(group.parts, group.model, group.at, group.error)); group = null; };
+    for (const it of items) {
+      if (it.role === 'assistant') {
+        if (!group) group = { parts: [], model: it.model, at: it.at };
+        group.parts.push(...it.parts);
+        if (it.error) group.error = it.error;
+        continue;
       }
+      flush();
+      if (it.role === 'user') out.push(userBlock(it.text, it.at, local.find((m) => m.role === 'user' && m.sent && it.text.startsWith(m.sent))));
+      else out.push(h('div', { class: 'chat-note', text: it.text }));
     }
-    if (busy) thread.append(h('div', { class: 'msg agent' }, h('div', { class: 'msg-who' }, h('span', { class: 'agent-mark' }, icon('sparkle', 12)), 'Agent'), h('div', { class: 'typing' }, h('span'), h('span'), h('span')), h('div', { class: 'muted small', text: c.sending ? 'Sending…' : 'Working on your artifact…' })));
-    if (c.status === 'waiting') thread.append(h('div', { class: 'callout warn' }, 'The agent is waiting for you (a permission or a question).', h('button', { class: 'link-btn', onclick: () => c.sessionId && host.openSession(c.sessionId).catch(toastError) }, 'Open chat')));
+    flush();
+    if (busyNow()) out.push(h('div', { class: 'working' }, h('div', { class: 'typing' }, h('span'), h('span'), h('span')), h('span', { class: 'muted small', text: ui.chat.sending ? 'Sending…' : 'Working on your artifact…' })));
   }
+  thread.replaceChildren(...out);
+  if (nearBottom) thread.scrollTop = thread.scrollHeight;
+}
 
+// ---- the agent's questions and permission requests
+
+function renderAsks() {
+  const box = $('#chat-asks');
+  if (!box) return;
+  const asks = ui.chat.asks ?? [];
+  const waitingBlind = ui.chat.status === 'waiting' && !asks.length;
+  const sig = JSON.stringify([asks.map((a) => (a.kind === 'permission' ? a.requestId : a.id)), waitingBlind]);
+  if (sig === asksSig) return; // keep what the user is typing into a form
+  asksSig = sig;
+  const cards: Node[] = asks.map((a) => a.kind === 'permission' ? permissionCard(a) : a.kind === 'form' ? formCard(a) : pageCard(a));
+  if (waitingBlind) {
+    cards.push(h('div', { class: 'ask-card' },
+      h('div', { class: 'ask-head' }, icon('comment', 14), h('strong', { text: 'The agent is waiting for you' })),
+      h('p', { class: 'muted small', text: 'It asked something before this panel was listening. Reply below, or answer it in OpenChamber.' }),
+      h('div', { class: 'ask-actions' }, h('span', { class: 'grow' }), h('button', { class: 'btn small', onclick: () => ui.chat.sessionId && host.openSession(ui.chat.sessionId).catch(toastError) }, 'Open in OpenChamber'))));
+  }
+  box.replaceChildren(...cards);
+  box.hidden = !cards.length;
+  if (cards.length) {
+    const thread = $('#chat-thread');
+    if (thread) thread.scrollTop = thread.scrollHeight;
+  }
+}
+
+async function answer(body: Record<string, unknown>, card: HTMLElement) {
+  card.classList.add('busy');
+  card.querySelectorAll('button, input, textarea, select').forEach((el) => ((el as HTMLButtonElement).disabled = true));
+  try {
+    const r = await svc<{ answered: boolean; settled?: boolean }>('POST', `/artifacts/${aid()}/chat/answer`, body);
+    if (r.settled) toastOk('That was already answered elsewhere');
+    ui.chat.asks = ui.chat.asks.filter((a) => (a.kind === 'permission' ? a.requestId : a.id) !== (body.requestId ?? body.formId));
+    ui.chat.status = 'busy';
+    renderAsks();
+    renderAgentHead();
+    renderChatThread();
+    void pollChat();
+  } catch (e) {
+    card.classList.remove('busy');
+    card.querySelectorAll('button, input, textarea, select').forEach((el) => ((el as HTMLButtonElement).disabled = false));
+    toastError(e);
+  }
+}
+
+function permissionCard(a: Extract<Ask, { kind: 'permission' }>) {
+  const reason = h('input', { class: 'input', placeholder: 'Tell the agent why (optional)', hidden: true }) as HTMLInputElement;
+  const card: HTMLElement = h('div', { class: 'ask-card permission' },
+    h('div', { class: 'ask-head' }, icon('lock', 14), h('strong', { text: 'Allow this?' }), h('span', { class: 'grow' }), h('span', { class: 'ask-kind', text: a.action })),
+    a.message ? h('p', { class: 'ask-text', text: a.message }) : null,
+    a.resources.length ? h('div', { class: 'ask-resources' }, ...a.resources.slice(0, 6).map((r) => h('code', { class: 'ellipsis', title: r, text: r })), a.resources.length > 6 ? h('span', { class: 'muted small', text: `+${a.resources.length - 6} more` }) : null) : null,
+    reason,
+    h('div', { class: 'ask-actions' },
+      h('span', { class: 'grow' }),
+      h('button', { class: 'btn small', onclick: () => {
+        if (reason.hidden) { reason.hidden = false; reason.focus(); return; }
+        void answer({ kind: 'permission', requestId: a.requestId, decision: 'deny', message: reason.value.trim() || undefined }, card);
+      } }, 'Deny'),
+      h('button', { class: 'btn small primary', onclick: () => void answer({ kind: 'permission', requestId: a.requestId, decision: 'allow' }, card) }, icon('check', 13), 'Allow once')));
+  reason.addEventListener('keydown', (e) => { if (e.key === 'Enter') void answer({ kind: 'permission', requestId: a.requestId, decision: 'deny', message: reason.value.trim() || undefined }, card); });
+  return card;
+}
+
+function formCard(a: Extract<Ask, { kind: 'form' }>) {
+  const values: Record<string, string | number | boolean | string[]> = {};
+  const rows = new Map<string, HTMLElement>();
+  const visible = (f: FormField) => (f.when ?? []).every((w) => (w.op === 'eq' ? values[w.key] === w.value : values[w.key] !== w.value));
+  const refresh = () => { for (const f of a.fields) rows.get(f.key)!.hidden = !visible(f); };
+  const err = h('div', { class: 'ask-error', hidden: true });
+  const fieldEl = (f: FormField): HTMLElement => {
+    const label = h('div', { class: 'ask-label' }, h('span', { text: f.title }), f.required ? h('span', { class: 'req', text: '*' }) : null);
+    const desc = f.description ? h('div', { class: 'muted small', text: f.description }) : null;
+    let control: HTMLElement;
+    if (f.type === 'boolean') {
+      values[f.key] = false;
+      control = h('label', { class: 'check' }, h('input', { type: 'checkbox', class: 'oc-switch', onchange: (e: Event) => { values[f.key] = (e.target as HTMLInputElement).checked; refresh(); } }), h('span', { text: 'Yes' }));
+    } else if (f.type === 'multiselect') {
+      const picked = new Set<string>();
+      values[f.key] = [];
+      const sync = () => { values[f.key] = [...picked]; refresh(); };
+      const custom = f.custom ? h('input', { class: 'input', placeholder: 'Other…', oninput: (e: Event) => {
+        for (const v of [...picked]) if (!f.options?.some((o) => o.value === v)) picked.delete(v);
+        const t = (e.target as HTMLInputElement).value.trim();
+        if (t) picked.add(t);
+        sync();
+      } }) : null;
+      control = h('div', { class: 'ask-options' },
+        ...(f.options ?? []).map((o) => h('button', { class: 'ask-option', 'aria-pressed': 'false', onclick: (e: MouseEvent) => {
+          const b = e.currentTarget as HTMLElement;
+          if (picked.has(o.value)) picked.delete(o.value); else picked.add(o.value);
+          b.setAttribute('aria-pressed', String(picked.has(o.value)));
+          sync();
+        } }, h('span', { class: 'ask-check' }, icon('check', 11)), h('span', { text: o.label }))),
+        custom);
+    } else if (f.type === 'external') {
+      control = h('div', { class: 'muted small' }, 'This step opens a page only you can complete. ',
+        h('button', { class: 'link-btn inline', onclick: () => ui.chat.sessionId && host.openSession(ui.chat.sessionId).catch(toastError) }, 'Open in OpenChamber'));
+    } else {
+      const num = f.type === 'number' || f.type === 'integer';
+      const input = h(num ? 'input' : 'textarea', { class: 'input', rows: 2, type: num ? 'number' : undefined, step: f.type === 'integer' ? '1' : undefined, oninput: (e: Event) => {
+        const v = (e.target as HTMLInputElement).value;
+        if (num) { if (v === '') delete values[f.key]; else values[f.key] = f.type === 'integer' ? Math.round(Number(v)) : Number(v); } else values[f.key] = v;
+        refresh();
+      } }) as HTMLInputElement;
+      control = input;
+    }
+    const row = h('div', { class: 'ask-field' }, label, desc, control);
+    rows.set(f.key, row);
+    return row;
+  };
+  const card: HTMLElement = h('div', { class: 'ask-card form' },
+    h('div', { class: 'ask-head' }, icon('comment', 14), h('strong', { text: a.title || 'The agent has a question' })),
+    ...a.fields.map(fieldEl),
+    err,
+    h('div', { class: 'ask-actions' },
+      h('span', { class: 'grow' }),
+      h('button', { class: 'btn small ghost', onclick: () => void answer({ kind: 'form', formId: a.id, values: null, message: 'Dismissed from the Library panel' }, card) }, 'Dismiss'),
+      h('button', { class: 'btn small primary', onclick: () => {
+        const missing = a.fields.filter((f) => visible(f) && f.required && f.type !== 'external' && (values[f.key] === undefined || values[f.key] === '' || (Array.isArray(values[f.key]) && !(values[f.key] as string[]).length)));
+        if (missing.length) { err.hidden = false; err.textContent = `Answer: ${missing.map((f) => f.title).join(', ')}`; return; }
+        const out: Record<string, string | number | boolean | string[]> = {};
+        for (const f of a.fields) if (visible(f) && values[f.key] !== undefined) out[f.key] = values[f.key];
+        void answer({ kind: 'form', formId: a.id, values: out }, card);
+      } }, icon('send', 13), 'Answer')));
+  refresh();
+  return card;
+}
+
+function pageCard(a: Extract<Ask, { kind: 'page' }>) {
+  return h('div', { class: 'ask-card' },
+    h('div', { class: 'ask-head' }, icon('comment', 14), h('strong', { text: a.title })),
+    h('p', { class: 'muted small', text: 'The agent showed a page to choose on. Type your answer below, or open it in OpenChamber.' }),
+    h('div', { class: 'ask-actions' }, h('span', { class: 'grow' }),
+      h('button', { class: 'btn small', onclick: () => ui.chat.sessionId && host.openSession(ui.chat.sessionId).catch(toastError) }, 'Open in OpenChamber'),
+      h('button', { class: 'btn small primary', onclick: () => (document.getElementById('chat-input') as HTMLTextAreaElement | null)?.focus() }, 'Reply here')));
+}
+
+// ---- composer with the model picker
+
+function renderComposer(draft: string) {
   const notes = pending();
   const input = h('textarea', {
-    class: 'chat-input', id: 'chat-input', rows: 1, placeholder: notes.length ? 'Add a note for the agent (optional)…' : 'Describe a change…',
+    class: 'chat-input', id: 'chat-input', rows: 1,
+    placeholder: notes.length ? 'Add a note for the agent (optional)…' : ui.chat.status === 'waiting' ? 'Reply to the agent…' : 'Describe a change…',
     oninput: (ev: Event) => autoGrow(ev.target as HTMLTextAreaElement),
     onkeydown: (ev: KeyboardEvent) => {
       if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) {
@@ -1742,6 +2017,7 @@ function renderAgent() {
     },
   }) as HTMLTextAreaElement;
   input.value = draft;
+  requestAnimationFrame(() => autoGrow(input));
   const notesBox = notes.length
     ? h('div', { class: 'queued' },
         h('div', { class: 'queued-head' }, h('span', { text: `${notes.length} element comment${notes.length === 1 ? '' : 's'} to send` }), h('span', { class: 'grow' }),
@@ -1752,33 +2028,62 @@ function renderAgent() {
           iconButton('x', 'Remove', () => { ui.annotations.set(ui.selectedId!, notes.filter((_, j) => j !== i)); syncMarks(); renderAgent(); refreshAgentToggle(); }))),
         h('label', { class: 'check muted small' }, h('input', { type: 'checkbox', checked: ui.saveToServer, onchange: (ev: Event) => { ui.saveToServer = (ev.target as HTMLInputElement).checked; } }), 'Also save as review comments'))
     : null;
+  return h('div', { class: 'composer' }, notesBox,
+    h('div', { class: 'model-note', id: 'model-note', hidden: true }),
+    h('div', { class: 'composer-box' }, input, h('div', { class: 'composer-bar', id: 'composer-bar' })),
+    h('div', { class: 'composer-hint muted', text: 'Enter to send · Shift+Enter for a new line' }));
+}
 
-  fill(panel,
-    h('div', { class: 'agent-head' },
-      h('span', { class: 'agent-mark big' }, icon('sparkle', 15)),
-      h('div', { class: 'agent-title' }, h('strong', { text: 'Agent' }),
-        h('span', { class: `agent-status ${busy ? 'busy' : c.status ?? 'none'}`, text: c.sending ? 'Sending…' : c.status === 'busy' ? 'Working' : c.status === 'waiting' ? 'Needs you' : c.sessionId ? 'Ready' : 'Not started' })),
-      h('span', { class: 'grow' }),
-      c.sessionId ? iconButton('external', 'Open the full conversation in OpenChamber', () => void host.openSession(c.sessionId!).catch(toastError)) : null,
-      ui.selectedId && (c.sessionId || msgs.length) ? iconButton('more', 'Chat options', (e) => openMenu(e.currentTarget as HTMLElement, [
-        { label: 'Start a new conversation', icon: 'plus', onSelect: () => forgetChat() },
-        { label: 'Clear this history', icon: 'trash', onSelect: () => { ui.history.set(ui.selectedId!, []); void host.storage.delete(`chat:${ui.selectedId}`); renderAgent(); } },
-      ])) : null,
-      iconButton('sidebar', 'Hide the agent (A)', () => toggleAgent(false))),
-    thread,
-    ui.selectedId
-      ? h('div', { class: 'composer' }, notesBox,
-          h('div', { class: 'composer-box' }, input,
-            h('div', { class: 'composer-bar' },
-              h('button', { class: 'link-btn', title: 'Point at an element in the preview (P)', onclick: () => setPicking(true) }, icon('target', 14), 'Element'),
-              h('span', { class: 'grow' }),
-              c.status === 'busy' ? h('button', { class: 'round-btn', title: 'Stop', onclick: () => svc('POST', `/artifacts/${aid()}/chat-stop`).then(() => pollChat()).catch(toastError) }, icon('stop', 14)) : null,
-              h('button', { class: 'round-btn primary', title: 'Send (Enter)', disabled: c.sending, onclick: () => sendChat(input.value) }, icon('send', 15)))),
-          h('div', { class: 'composer-hint muted', text: 'Enter to send · Shift+Enter for a new line' }))
-      : null,
-  );
-  autoGrow(input);
-  thread.scrollTop = thread.scrollHeight;
+function renderComposerBar() {
+  const bar = $('#composer-bar');
+  if (!bar) return;
+  const busy = ui.chat.status === 'busy';
+  fill(bar,
+    h('button', { class: 'link-btn', title: 'Point at an element (P)', onclick: () => setPicking(true) }, icon('target', 14), 'Element'),
+    h('button', { class: 'model-btn', title: 'Model', onclick: (e: MouseEvent) => openModelMenu(e.currentTarget as HTMLElement) }, h('span', { class: 'ellipsis', text: modelLabel(nextModel()) }), icon('chevron', 12)),
+    h('span', { class: 'grow' }),
+    busy ? h('button', { class: 'round-btn', title: 'Stop', onclick: () => svc('POST', `/artifacts/${aid()}/chat-stop`).then(() => pollChat()).catch(toastError) }, icon('stop', 14)) : null,
+    h('button', { class: 'round-btn primary', title: 'Send (Enter)', disabled: ui.chat.sending, onclick: () => sendChat((document.getElementById('chat-input') as HTMLTextAreaElement).value) }, icon('send', 15)));
+  const note = $('#model-note');
+  if (note) {
+    note.hidden = !switching();
+    note.replaceChildren(icon('sparkle', 12), h('span', { text: `Your next message starts a new conversation with ${shortModel(nextModel())}. Recent messages carry over.` }));
+  }
+}
+
+function openModelMenu(anchor: HTMLElement) {
+  const id = ui.selectedId;
+  if (!id) return;
+  const current = nextModel();
+  const pick = (value: string) => () => {
+    modelChoice.set(id, value);
+    preferredModel = value;
+    void host.storage.set('model', value).catch(() => {});
+    renderComposerBar();
+  };
+  const list = models?.models ?? [];
+  const byProvider = new Map<string, ModelOption[]>();
+  for (const m of list) byProvider.set(m.provider, [...(byProvider.get(m.provider) ?? []), m]);
+  const items: MenuItem[] = [{ label: modelLabel(''), icon: current === '' ? 'check' : undefined, onSelect: pick('') }];
+  for (const [provider, ms] of byProvider) {
+    items.push('sep', { label: provider, disabled: true, onSelect: () => {} });
+    for (const m of ms) items.push({ label: m.label, icon: current === m.value ? 'check' : undefined, hint: m.value === ui.chat.model ? 'in use' : m.source === 'recent' ? 'recent' : undefined, onSelect: pick(m.value) });
+  }
+  items.push('sep', { label: 'Other model…', icon: 'pencil', onSelect: async () => {
+    const v = await textDialog('Use another model', { label: 'Provider and model', placeholder: 'provider/model-id', value: current, hint: 'As OpenCode names it, for example anthropic/claude-sonnet-5-5.', confirmLabel: 'Use model' });
+    if (v && v.includes('/')) pick(v.trim())();
+    else if (v) toastError(new Error('Write it as provider/model.'));
+  } });
+  openMenu(anchor, items, 'left');
+  // Long lists scroll; open upwards from the composer.
+  const menu = document.querySelector('.menu') as HTMLElement | null;
+  if (menu) {
+    const r = anchor.getBoundingClientRect();
+    menu.classList.add('model-menu');
+    menu.style.top = '';
+    menu.style.bottom = `${window.innerHeight - r.top + 6}px`;
+    menu.style.maxHeight = `${Math.max(200, r.top - 24)}px`;
+  }
 }
 
 function autoGrow(t: HTMLTextAreaElement) {
@@ -1798,37 +2103,43 @@ async function sendChat(text: string, label?: string) {
   const notes = pending();
   if (!text.trim() && notes.length === 0) return;
   if (!ui.agentOpen) toggleAgent(true);
+  const message = [notes.length ? annotationsPrompt(notes) : '', text.trim()].filter(Boolean).join('\n\n');
   ui.chat.sending = true;
   pushHistory(id, {
-    role: 'user', at: Date.now(), text: label ?? text.trim(),
+    role: 'user', at: Date.now(), text: label ?? text.trim(), sent: message.slice(0, 160),
     notes: notes.map((a) => ({ tag: a.tag, label: a.text ? a.text.slice(0, 48) : a.selector, comment: a.comment })),
   });
+  // Show the message straight away; the transcript catches up.
+  if (ui.chat.transcript) chatItems.set(id, [...(chatItems.get(id) ?? []), { id: `tmp${Date.now()}`, role: 'user', text: message, at: Date.now() }]);
   ui.annotations.delete(id);
   syncMarks();
   refreshAgentToggle();
   const input = document.getElementById('chat-input') as HTMLTextAreaElement | null;
-  if (input) input.value = '';
-  renderAgent();
+  if (input) { input.value = ''; autoGrow(input); }
+  if (notes.length) renderAgent(); else { renderAgentHead(); renderChatThread(true); renderComposerBar(); }
   renderList();
   try {
     if (!ui.details?.work) {
       await svc('POST', `/artifacts/${aid()}/checkout`, {});
-      await refreshDetails();
+      await quietRefresh();
     }
-    const message = [notes.length ? annotationsPrompt(notes) : '', text.trim()].filter(Boolean).join('\n\n');
-    const r = await svc<{ sessionId: string; started: boolean }>('POST', `/artifacts/${encodeURIComponent(id)}/chat`, { text: message, projectId: ui.config.projectId || undefined });
+    const model = modelChoice.has(id) ? modelChoice.get(id) : ui.chat.sessionId ? undefined : preferredModel ?? '';
+    const r = await svc<{ sessionId: string; started: boolean; switched?: boolean }>('POST', `/artifacts/${encodeURIComponent(id)}/chat`, { text: message, projectId: ui.config.projectId || undefined, model });
     if (ui.selectedId === id) {
+      if (r.started) chatItems.set(id, [{ id: `tmp${Date.now()}`, role: 'user', text: message, at: Date.now() }]);
       ui.chat.sessionId = r.sessionId;
       ui.chat.status = 'busy';
+      ui.chat.asks = [];
+      if (r.started) ui.chat.model = model ?? '';
+      modelChoice.delete(id);
     }
     if (notes.length && ui.saveToServer) void saveAnnotationsAsComments(notes);
   } catch (e) {
     toastError(e);
-    // put the comments back so nothing is lost
     if (notes.length) ui.annotations.set(id, notes);
   } finally {
     ui.chat.sending = false;
-    renderAgent();
+    if (ui.selectedId === id) { renderAgentHead(); renderChatThread(); renderAsks(); renderComposerBar(); }
     refreshAgentToggle();
     renderList();
     void pollChat();
@@ -1836,14 +2147,17 @@ async function sendChat(text: string, label?: string) {
 }
 
 async function forgetChat() {
-  if (!(await confirmDialog('Start a new conversation?', 'The next message starts a fresh agent session. The old one stays in your session list.', 'Start new'))) return;
+  if (!ui.chat.sessionId && !(ui.history.get(ui.selectedId!) ?? []).length) return;
+  if (!(await confirmDialog('Start a new conversation?', 'The next message starts a fresh agent session. The old one stays in your session list in OpenChamber.', 'Start new'))) return;
   await svc('DELETE', `/artifacts/${aid()}/chat`).catch(toastError);
-  ui.chat = { sessionId: null, status: null, reply: null, sending: false };
+  ui.chat = emptyChat();
+  chatItems.delete(ui.selectedId!);
   ui.history.set(ui.selectedId!, []);
   void host.storage.delete(`chat:${ui.selectedId}`).catch(() => {});
   renderAgent();
 }
 
+let lastItemsSig = '';
 async function pollChat(initial = false) {
   if (chatTimer) clearTimeout(chatTimer);
   chatTimer = null;
@@ -1851,25 +2165,34 @@ async function pollChat(initial = false) {
   if (!id) return;
   try {
     const prev = ui.chat.status;
-    const s = await svc<{ sessionId: string | null; status: string | null; reply: string | null }>('GET', `/artifacts/${encodeURIComponent(id)}/chat`);
+    const s = await svc<{ sessionId: string | null; status: string | null; reply: string | null; asks: Ask[]; model: string; transcript: boolean }>('GET', `/artifacts/${encodeURIComponent(id)}/chat`);
     if (ui.selectedId !== id) return;
-    const changed = s.status !== ui.chat.status || s.sessionId !== ui.chat.sessionId;
-    ui.chat = { ...ui.chat, ...s };
-    // Record a new agent reply once the turn has finished.
-    const msgs = ui.history.get(id) ?? [];
-    const lastAgent = [...msgs].reverse().find((m) => m.role === 'agent');
-    let added = false;
-    if (s.reply && s.status !== 'busy' && s.reply !== lastAgent?.text) {
-      const lastUser = [...msgs].reverse().find((m) => m.role === 'user');
-      if (!initial || msgs.length === 0 || (lastUser && (!lastAgent || lastUser.at > lastAgent.at))) {
-        pushHistory(id, { role: 'agent', text: s.reply, at: Date.now() });
-        added = true;
+    const headChanged = s.status !== ui.chat.status || s.sessionId !== ui.chat.sessionId || s.model !== ui.chat.model;
+    ui.chat = { ...ui.chat, ...s, asks: s.asks ?? [] };
+    let threadChanged = false;
+    if (s.transcript && s.sessionId && (initial || busyNow() || headChanged || prev !== s.status || !chatItems.has(id))) {
+      const r = await svc<{ items: ChatItem[] }>('GET', `/artifacts/${encodeURIComponent(id)}/chat/messages`).catch(() => null);
+      if (r && ui.selectedId === id) {
+        const sig = JSON.stringify(r.items);
+        threadChanged = sig !== lastItemsSig || initial;
+        lastItemsSig = sig;
+        chatItems.set(id, r.items);
+      }
+    } else if (!s.transcript) {
+      // Without transcript access: keep the last reply in local history.
+      const msgs = ui.history.get(id) ?? [];
+      const lastAgent = [...msgs].reverse().find((m) => m.role === 'agent');
+      if (s.reply && s.status !== 'busy' && s.reply !== lastAgent?.text) {
+        const lastUser = [...msgs].reverse().find((m) => m.role === 'user');
+        if (!initial || msgs.length === 0 || (lastUser && (!lastAgent || lastUser.at > lastAgent.at))) {
+          pushHistory(id, { role: 'agent', text: s.reply, at: Date.now() });
+          threadChanged = true;
+        }
       }
     }
-    if (changed || added) {
-      renderAgent();
-      renderList();
-    }
+    if (headChanged) { renderAgentHead(); renderComposerBar(); renderList(); }
+    if (headChanged || threadChanged) renderChatThread(initial);
+    renderAsks();
     if (!initial && prev === 'busy' && s.status !== 'busy') {
       if (ui.editorDirty) toastOk('The agent finished. Save or reopen the file to see its changes.');
       else await refreshDetails();
@@ -1877,9 +2200,16 @@ async function pollChat(initial = false) {
   } catch {
     /* keep polling quietly */
   }
-  const delay = ui.chat.status === 'busy' || ui.chat.sending ? 2500 : 10000;
+  const delay = ui.chat.status === 'busy' || ui.chat.sending ? 1500 : ui.chat.status === 'waiting' ? 4000 : 10000;
   chatTimer = window.setTimeout(() => void pollChat(), delay);
 }
+
+// The service tells open pages when the agent asks something or finishes a turn.
+host.onServiceEvent((ev) => {
+  if (ev.topic !== 'chat') return;
+  const d = ev.data as { artifactId?: string | null } | null;
+  if (ui.selectedId && (!d?.artifactId || d.artifactId === ui.selectedId)) void pollChat();
+});
 
 // ================================================================== keyboard
 
