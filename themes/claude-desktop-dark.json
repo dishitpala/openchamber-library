@@ -1,28 +1,36 @@
 {
-  "metadata": { "id": "claude-desktop-dark", "name": "Claude Desktop Dark", "variant": "dark" },
+  "metadata": { "id": "claude-desktop-dark", "name": "Claude Desktop Dark", "variant": "dark", "description": "Warm near-black with a darker sidebar and a clay accent", "version": "1.1.0" },
   "colors": {
-    "primary": { "base": "#d97757", "foreground": "#ffffff", "hover": "#e08a6d", "active": "#c6613f" },
+    "primary": { "base": "#d97757", "foreground": "#ffffff", "hover": "#e08a6d", "active": "#c6613f", "muted": "#d9775780" },
     "surface": {
       "background": "#1f1f1e",
       "foreground": "#f5f4ef",
-      "muted": "#262624",
+      "muted": "#191918",
       "mutedForeground": "#97958c",
-      "elevated": "#2c2c2a",
-      "edge": "#3a3936"
+      "elevated": "#2a2a28",
+      "elevatedForeground": "#f5f4ef",
+      "subtle": "#262624",
+      "edge": "#2c2b29"
     },
     "interactive": {
-      "border": "#363532",
-      "selection": "#3d3c39",
-      "selectionForeground": "#f8f8f6",
-      "hover": "#2c2c2a",
-      "focusRing": "#5a5852"
+      "border": "#33322f",
+      "borderHover": "#45443f",
+      "borderFocus": "#d97757",
+      "selection": "#f5f4ef1f",
+      "selectionForeground": "#ffffff",
+      "hover": "#f5f4ef0d",
+      "active": "#f5f4ef14",
+      "focus": "#d97757",
+      "focusRing": "#d9775766",
+      "cursor": "#d97757"
     },
-    "chat": { "userMessageBackground": "#141413" },
+    "chat": { "background": "#1f1f1e", "userMessageBackground": "#141413", "divider": "#2c2b29" },
     "markdown": {
       "link": "#7aa7e8",
       "inlineCode": "#e6e4dc",
-      "inlineCodeBackground": "#2c2c2a",
-      "blockquote": "#c3c2b7"
+      "inlineCodeBackground": "#2a2a28",
+      "blockquote": "#c3c2b7",
+      "blockquoteBorder": "#d97757"
     },
     "status": { "error": "#e5604f", "warning": "#d4a03a", "success": "#7fb069", "info": "#3886e5" },
     "syntax": {
@@ -34,15 +42,8 @@
   },
   "corners": 1.2,
   "parts": {
-    "header": { "background": "#1f1f1e" },
-    "sidebar": { "background": "#171716", "edge": { "color": "#2c2b29", "width": 1 } },
-    "chat": { "background": "#1f1f1e" },
-    "contextPanel": { "background": "#1f1f1e" },
-    "userMessage": { "background": "#141413", "foreground": "#f5f4ef", "corners": "round" },
-    "composer": {
-      "background": "#2c2c2a",
-      "focusBorderColor": "#4a4945"
-    },
-    "sessionRow": { "selectedBackground": "#2c2c2a", "selectedForeground": "#ffffff" }
+    "sidebar": { "edge": { "color": "#2c2b29", "width": 1 } },
+    "composer": { "background": "#2a2a28" },
+    "sessionRow": { "selectedBackground": "#f5f4ef14", "selectedForeground": "#ffffff" }
   }
 }
