@@ -3,83 +3,132 @@
     "id": "claude-desktop-dark",
     "name": "Claude Desktop Dark",
     "variant": "dark",
-    "description": "Warm near-black with a darker sidebar and a clay accent",
-    "version": "1.1.1"
+    "description": "Neutral graphite like the Claude desktop app: lighter sidebar, flat #191919 canvas, soft grey composer, blue accents",
+    "version": "2.0.0",
+    "tags": ["claude", "neutral", "dark"]
   },
   "colors": {
     "primary": {
-      "base": "#d97757",
+      "base": "#3b80d8",
       "foreground": "#ffffff",
-      "hover": "#e08a6d",
-      "active": "#c6613f",
-      "muted": "#d9775780"
+      "hover": "#4f8fe0",
+      "active": "#2f6fc4",
+      "muted": "#3b80d840"
     },
     "surface": {
-      "background": "#1f1f1e",
-      "foreground": "#f5f4ef",
-      "muted": "#191918",
-      "mutedForeground": "#97958c",
-      "elevated": "#2a2a28",
-      "elevatedForeground": "#f5f4ef",
-      "subtle": "#262624",
-      "edge": "#2c2b29"
+      "background": "#191919",
+      "foreground": "#f5f5f5",
+      "muted": "#262626",
+      "mutedForeground": "#a6a6a6",
+      "elevated": "#262626",
+      "elevatedForeground": "#f5f5f5",
+      "overlay": "#000000a6",
+      "subtle": "#212121",
+      "edge": "#2e2e2e"
     },
     "interactive": {
-      "border": "#33322f",
-      "borderHover": "#45443f",
-      "borderFocus": "#d97757",
-      "selection": "#f5f4ef12",
+      "border": "#2e2e2e",
+      "borderHover": "#3d3d3d",
+      "borderFocus": "#4a4a4a",
+      "selection": "#3b80d84d",
       "selectionForeground": "#ffffff",
-      "hover": "#f5f4ef0a",
-      "active": "#f5f4ef0f",
-      "focus": "#d97757",
-      "focusRing": "#d9775766",
-      "cursor": "#d97757"
+      "hover": "#ffffff0d",
+      "active": "#ffffff14",
+      "focus": "#3b80d8",
+      "focusRing": "#3b80d859",
+      "cursor": "#f5f5f5"
     },
     "chat": {
-      "background": "#1f1f1e",
-      "userMessageBackground": "#141413",
-      "divider": "#2c2b29"
+      "background": "#191919",
+      "userMessageBackground": "#2a2a2a",
+      "divider": "#262626"
     },
     "markdown": {
-      "link": "#7aa7e8",
-      "inlineCode": "#e6e4dc",
-      "inlineCodeBackground": "#2a2a28",
-      "blockquote": "#c3c2b7",
-      "blockquoteBorder": "#d97757"
+      "link": "#6aa6f0",
+      "linkHover": "#8cbbf4",
+      "inlineCode": "#e6e6e6",
+      "inlineCodeBackground": "#2a2a2a",
+      "blockquote": "#bdbdbd",
+      "blockquoteBorder": "#3d3d3d",
+      "listMarker": "#d4d4d4",
+      "bold": "#ffffff",
+      "hr": "#2e2e2e"
+    },
+    "tools": {
+      "border": "#262626",
+      "icon": "#a6a6a6",
+      "title": "#f5f5f5",
+      "description": "#a6a6a6"
     },
     "status": {
-      "error": "#e5604f",
-      "warning": "#d4a03a",
-      "success": "#7fb069",
-      "info": "#3886e5"
+      "error": "#ef6f6f",
+      "errorBackground": "#ef6f6f1f",
+      "errorBorder": "#ef6f6f4d",
+      "warning": "#f5a83d",
+      "warningBackground": "#f5a83d1f",
+      "warningBorder": "#f5a83d4d",
+      "success": "#6fca85",
+      "successBackground": "#6fca851f",
+      "successBorder": "#6fca854d",
+      "info": "#3b80d8",
+      "infoBackground": "#3b80d81f",
+      "infoBorder": "#3b80d84d"
+    },
+    "pr": {
+      "open": "#6fca85",
+      "draft": "#a6a6a6",
+      "blocked": "#ef6f6f",
+      "merged": "#a98bea",
+      "closed": "#ef6f6f"
     },
     "syntax": {
       "base": {
-        "comment": "#7d7b74",
-        "keyword": "#d97757",
-        "string": "#a8c98a",
-        "number": "#d4a03a",
-        "function": "#7aa7e8",
-        "variable": "#e6e4dc",
-        "type": "#c99be0",
-        "operator": "#b0aea6"
+        "background": "#1f1f1f",
+        "foreground": "#e6e6e6",
+        "comment": "#7a7a7a",
+        "keyword": "#d98ad9",
+        "string": "#93c98a",
+        "number": "#e8b062",
+        "function": "#6aa6f0",
+        "variable": "#e6e6e6",
+        "type": "#5fc8c8",
+        "operator": "#b5b5b5"
       }
     }
   },
-  "corners": 1.2,
+  "corners": 1,
   "parts": {
+    "header": {
+      "background": "#191919"
+    },
     "sidebar": {
+      "background": "#262626",
       "edge": {
-        "color": "#2c2b29",
+        "color": "#2e2e2e",
         "width": 1
       }
     },
+    "chat": {
+      "background": "#191919"
+    },
+    "contextPanel": {
+      "background": "#191919"
+    },
+    "userMessage": {
+      "background": "#2a2a2a",
+      "foreground": "#f5f5f5",
+      "corners": "round"
+    },
     "composer": {
-      "background": "#2a2a28"
+      "background": "#2f2f2f",
+      "border": {
+        "color": "#383838",
+        "width": 1
+      },
+      "focusBorderColor": "#454545"
     },
     "sessionRow": {
-      "selectedBackground": "#f5f4ef0f",
+      "selectedBackground": "#3a3a3a",
       "selectedForeground": "#ffffff"
     }
   }
